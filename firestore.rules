@@ -83,11 +83,12 @@ service cloud.firestore {
 
     function isValidPerson(data) {
       return data.keys().hasAll(['fullName', 'shortName', 'avatarColor', 'active']) &&
-        data.keys().hasOnly(['fullName', 'shortName', 'role', 'avatarColor', 'active']) &&
+        data.keys().hasOnly(['fullName', 'shortName', 'role', 'avatarColor', 'whatsapp', 'active']) &&
         data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
         data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 40 &&
         (!data.keys().hasAny(['role']) || (data.role is string && data.role.size() <= 80)) &&
         isValidHexColor(data.avatarColor) &&
+        (!data.keys().hasAny(['whatsapp']) || (data.whatsapp is string && data.whatsapp.size() <= 30)) &&
         data.active is bool;
     }
 
@@ -114,6 +115,57 @@ service cloud.firestore {
         data.isSplitShift is bool &&
         (!data.keys().hasAny(['splitNote']) || (data.splitNote is string && data.splitNote.size() <= 120)) &&
         data.splitDirection in ['none', 'before', 'after'];
+    }
+
+    function isValidGoal(data) {
+      return data.keys().hasAll(['personId', 'title', 'bonusValue', 'achieved', 'competencia']) &&
+        data.keys().hasOnly(['personId', 'title', 'targetDescription', 'bonusValue', 'achieved', 'competencia', 'notes']) &&
+        isValidId(data.personId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        (!data.keys().hasAny(['targetDescription']) || (data.targetDescription is string && data.targetDescription.size() <= 160)) &&
+        data.bonusValue is number && data.bonusValue >= 0 && data.bonusValue <= 1000000 &&
+        data.achieved is bool &&
+        data.competencia is string && data.competencia.size() >= 1 && data.competencia.size() <= 40 &&
+        (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 200));
+    }
+
+    function isValidClosingReport(data) {
+      return data.keys().hasAll([
+          'title', 'competencia', 'personId', 'personName',
+          'shiftsCount', 'totalHours', 'totalDiarias', 'totalMetas',
+          'totalNotaFiscal', 'nfStatus', 'createdAtIso'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'competencia', 'personId', 'personName',
+          'shiftsCount', 'totalHours', 'totalDiarias', 'totalMetas',
+          'totalNotaFiscal', 'nfStatus', 'nfNumber', 'notes', 'createdAtIso'
+        ]) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.competencia is string && data.competencia.size() >= 1 && data.competencia.size() <= 60 &&
+        isValidId(data.personId) &&
+        data.personName is string && data.personName.size() >= 1 && data.personName.size() <= 100 &&
+        data.shiftsCount is number && data.shiftsCount >= 0 && data.shiftsCount <= 100000 &&
+        data.totalHours is number && data.totalHours >= 0 && data.totalHours <= 1000000 &&
+        data.totalDiarias is number && data.totalDiarias >= 0 && data.totalDiarias <= 10000000 &&
+        data.totalMetas is number && data.totalMetas >= 0 && data.totalMetas <= 10000000 &&
+        data.totalNotaFiscal is number && data.totalNotaFiscal >= 0 && data.totalNotaFiscal <= 20000000 &&
+        data.nfStatus in ['rascunho', 'aguardando_nf', 'nf_emitida', 'paga'] &&
+        (!data.keys().hasAny(['nfNumber']) || (data.nfNumber is string && data.nfNumber.size() <= 40)) &&
+        (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 300)) &&
+        data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 30;
+    }
+
+    function isValidChangeLogEntry(data) {
+      return data.keys().hasAll(['type', 'personId', 'personName', 'summary', 'createdAtIso']) &&
+        data.keys().hasOnly(['type', 'personId', 'personName', 'dayLabel', 'subsectorName', 'summary', 'reason', 'createdAtIso']) &&
+        data.type in ['troca_funcao', 'desistencia', 'substituicao', 'troca_horario', 'inclusao'] &&
+        isValidId(data.personId) &&
+        data.personName is string && data.personName.size() >= 1 && data.personName.size() <= 100 &&
+        (!data.keys().hasAny(['dayLabel']) || (data.dayLabel is string && data.dayLabel.size() <= 30)) &&
+        (!data.keys().hasAny(['subsectorName']) || (data.subsectorName is string && data.subsectorName.size() <= 80)) &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 220 &&
+        (!data.keys().hasAny(['reason']) || (data.reason is string && data.reason.size() <= 200)) &&
+        data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 30;
     }
 
     match /schedules/{scheduleId} {
@@ -189,7 +241,7 @@ service cloud.firestore {
           isValidId(scheduleId) &&
           isValidId(personId) &&
           isValidPerson(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'shortName', 'role', 'avatarColor', 'active']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'shortName', 'role', 'avatarColor', 'whatsapp', 'active']) &&
           isScheduleOwner(scheduleId);
         allow delete: if isVerifiedUser() &&
           isValidId(scheduleId) &&
@@ -224,6 +276,70 @@ service cloud.firestore {
         allow delete: if isVerifiedUser() &&
           isValidId(scheduleId) &&
           isValidId(shiftId) &&
+          isScheduleOwner(scheduleId);
+      }
+
+      match /goals/{goalId} {
+        allow get: if isSignedIn() && isValidId(scheduleId) && isValidId(goalId) && isScheduleOwner(scheduleId);
+        allow list: if isSignedIn() && isValidId(scheduleId) && isScheduleOwner(scheduleId);
+        allow create: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(goalId) &&
+          isValidGoal(incoming()) &&
+          isScheduleOwner(scheduleId) &&
+          existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/people/$(incoming().personId));
+        allow update: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(goalId) &&
+          isValidGoal(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'personId', 'title', 'targetDescription', 'bonusValue', 'achieved', 'competencia', 'notes'
+          ]) &&
+          isScheduleOwner(scheduleId) &&
+          existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/people/$(incoming().personId));
+        allow delete: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(goalId) &&
+          isScheduleOwner(scheduleId);
+      }
+
+      match /reports/{reportId} {
+        allow get: if isSignedIn() && isValidId(scheduleId) && isValidId(reportId) && isScheduleOwner(scheduleId);
+        allow list: if isSignedIn() && isValidId(scheduleId) && isScheduleOwner(scheduleId);
+        allow create: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(reportId) &&
+          isValidClosingReport(incoming()) &&
+          isScheduleOwner(scheduleId) &&
+          (incoming().personId == 'ALL' || existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/people/$(incoming().personId)));
+        allow update: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(reportId) &&
+          isValidClosingReport(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'competencia', 'personId', 'personName',
+            'shiftsCount', 'totalHours', 'totalDiarias', 'totalMetas',
+            'totalNotaFiscal', 'nfStatus', 'nfNumber', 'notes', 'createdAtIso'
+          ]) &&
+          isScheduleOwner(scheduleId) &&
+          (incoming().personId == 'ALL' || existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/people/$(incoming().personId)));
+        allow delete: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(reportId) &&
+          isScheduleOwner(scheduleId);
+      }
+
+      match /changelog/{logId} {
+        allow get: if isSignedIn() && isValidId(scheduleId) && isValidId(logId) && isScheduleOwner(scheduleId);
+        allow list: if isSignedIn() && isValidId(scheduleId) && isScheduleOwner(scheduleId);
+        allow create: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(logId) &&
+          isValidChangeLogEntry(incoming()) &&
+          isScheduleOwner(scheduleId);
+        allow delete: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(logId) &&
           isScheduleOwner(scheduleId);
       }
     }

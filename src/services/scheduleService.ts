@@ -15,6 +15,9 @@ import {
 import { buildSeedWorkspace } from '../data/seedSchedule';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
+  ChangeLogEntry,
+  ClosingReport,
+  Goal,
   Person,
   ScheduleDay,
   ScheduleMeta,
@@ -56,6 +59,7 @@ function sanitizePerson(person: Person) {
     shortName: clamp(person.shortName, 40),
     role: clamp(person.role, 80),
     avatarColor: /^#[0-9a-fA-F]{6}$/.test(person.avatarColor) ? person.avatarColor : '#9E3163',
+    whatsapp: clamp(person.whatsapp, 30),
     active: Boolean(person.active),
   };
 }
@@ -75,6 +79,49 @@ function sanitizeShift(shift: Shift) {
     isSplitShift: Boolean(shift.isSplitShift),
     splitNote: clamp(shift.splitNote, 120),
     splitDirection: shift.splitDirection || 'none',
+  };
+}
+
+function sanitizeGoal(goal: Goal) {
+  return {
+    personId: clamp(goal.personId, 128),
+    title: clamp(goal.title, 100),
+    targetDescription: clamp(goal.targetDescription, 160),
+    bonusValue: Math.max(0, Math.min(1000000, Number(goal.bonusValue) || 0)),
+    achieved: Boolean(goal.achieved),
+    competencia: clamp(goal.competencia || '12/2026', 40),
+    notes: clamp(goal.notes, 200),
+  };
+}
+
+function sanitizeChangeLog(entry: ChangeLogEntry) {
+  return {
+    type: entry.type,
+    personId: clamp(entry.personId || 'ALL', 128),
+    personName: clamp(entry.personName, 100),
+    dayLabel: clamp(entry.dayLabel, 30),
+    subsectorName: clamp(entry.subsectorName, 80),
+    summary: clamp(entry.summary, 220),
+    reason: clamp(entry.reason, 200),
+    createdAtIso: clamp(entry.createdAtIso, 30),
+  };
+}
+
+function sanitizeReport(report: ClosingReport) {
+  return {
+    title: clamp(report.title, 120),
+    competencia: clamp(report.competencia, 60),
+    personId: clamp(report.personId || 'ALL', 128),
+    personName: clamp(report.personName, 100),
+    shiftsCount: Math.max(0, Number(report.shiftsCount) || 0),
+    totalHours: Math.max(0, Number(report.totalHours) || 0),
+    totalDiarias: Math.max(0, Number(report.totalDiarias) || 0),
+    totalMetas: Math.max(0, Number(report.totalMetas) || 0),
+    totalNotaFiscal: Math.max(0, Number(report.totalNotaFiscal) || 0),
+    nfStatus: report.nfStatus || 'rascunho',
+    nfNumber: clamp(report.nfNumber, 40),
+    notes: clamp(report.notes, 300),
+    createdAtIso: clamp(report.createdAtIso, 30),
   };
 }
 
@@ -141,6 +188,15 @@ export async function loadOrSeedUserSchedule(
   for (const shift of seed.shifts) {
     batch.set(doc(db, 'schedules', newScheduleId, 'shifts', shift.id), sanitizeShift(shift));
   }
+  for (const goal of seed.goals) {
+    batch.set(doc(db, 'schedules', newScheduleId, 'goals', goal.id), sanitizeGoal(goal));
+  }
+  for (const report of seed.reports) {
+    batch.set(doc(db, 'schedules', newScheduleId, 'reports', report.id), sanitizeReport(report));
+  }
+  for (const log of seed.changelog) {
+    batch.set(doc(db, 'schedules', newScheduleId, 'changelog', log.id), sanitizeChangeLog(log));
+  }
 
   try {
     await batch.commit();
@@ -154,6 +210,9 @@ export async function loadOrSeedUserSchedule(
     subsectors: seed.subsectors,
     people: seed.people,
     shifts: seed.shifts,
+    goals: seed.goals,
+    reports: seed.reports,
+    changelog: seed.changelog,
   };
 }
 
@@ -165,14 +224,21 @@ async function fetchWorkspaceSubcollections(
   const subsectorsPath = `schedules/${scheduleId}/subsectors`;
   const peoplePath = `schedules/${scheduleId}/people`;
   const shiftsPath = `schedules/${scheduleId}/shifts`;
+  const goalsPath = `schedules/${scheduleId}/goals`;
+  const reportsPath = `schedules/${scheduleId}/reports`;
+  const changelogPath = `schedules/${scheduleId}/changelog`;
 
   try {
-    const [daysSnap, subSnap, peopleSnap, shiftsSnap] = await Promise.all([
-      getDocs(query(collection(db, daysPath), orderBy('order', 'asc'), limit(200))),
-      getDocs(query(collection(db, subsectorsPath), orderBy('order', 'asc'), limit(100))),
-      getDocs(query(collection(db, peoplePath), limit(300))),
-      getDocs(query(collection(db, shiftsPath), limit(500))),
-    ]);
+    const [daysSnap, subSnap, peopleSnap, shiftsSnap, goalsSnap, reportsSnap, changelogSnap] =
+      await Promise.all([
+        getDocs(query(collection(db, daysPath), orderBy('order', 'asc'), limit(200))),
+        getDocs(query(collection(db, subsectorsPath), orderBy('order', 'asc'), limit(100))),
+        getDocs(query(collection(db, peoplePath), limit(300))),
+        getDocs(query(collection(db, shiftsPath), limit(500))),
+        getDocs(query(collection(db, goalsPath), limit(300))),
+        getDocs(query(collection(db, reportsPath), limit(200))),
+        getDocs(query(collection(db, changelogPath), limit(200))),
+      ]);
 
     const days: ScheduleDay[] = daysSnap.docs.map((d) => {
       const v = d.data();
@@ -210,6 +276,7 @@ async function fetchWorkspaceSubcollections(
           shortName: String(v.shortName ?? ''),
           role: String(v.role ?? ''),
           avatarColor: String(v.avatarColor ?? '#9E3163'),
+          whatsapp: String(v.whatsapp ?? ''),
           active: Boolean(v.active ?? true),
         };
       })
@@ -235,7 +302,60 @@ async function fetchWorkspaceSubcollections(
       };
     });
 
-    return { meta, days, subsectors, people, shifts };
+    const goals: Goal[] = goalsSnap.docs.map((d) => {
+      const v = d.data();
+      return {
+        id: d.id,
+        personId: String(v.personId ?? ''),
+        title: String(v.title ?? ''),
+        targetDescription: String(v.targetDescription ?? ''),
+        bonusValue: Number(v.bonusValue ?? 0),
+        achieved: Boolean(v.achieved ?? false),
+        competencia: String(v.competencia ?? '12/2026'),
+        notes: String(v.notes ?? ''),
+      };
+    });
+
+    const reports: ClosingReport[] = reportsSnap.docs
+      .map((d) => {
+        const v = d.data();
+        return {
+          id: d.id,
+          title: String(v.title ?? ''),
+          competencia: String(v.competencia ?? ''),
+          personId: String(v.personId ?? 'ALL'),
+          personName: String(v.personName ?? ''),
+          shiftsCount: Number(v.shiftsCount ?? 0),
+          totalHours: Number(v.totalHours ?? 0),
+          totalDiarias: Number(v.totalDiarias ?? 0),
+          totalMetas: Number(v.totalMetas ?? 0),
+          totalNotaFiscal: Number(v.totalNotaFiscal ?? 0),
+          nfStatus: (v.nfStatus as ClosingReport['nfStatus']) ?? 'rascunho',
+          nfNumber: String(v.nfNumber ?? ''),
+          notes: String(v.notes ?? ''),
+          createdAtIso: String(v.createdAtIso ?? ''),
+        };
+      })
+      .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+
+    const changelog: ChangeLogEntry[] = changelogSnap.docs
+      .map((d) => {
+        const v = d.data();
+        return {
+          id: d.id,
+          type: (v.type as ChangeLogEntry['type']) ?? 'troca_funcao',
+          personId: String(v.personId ?? 'ALL'),
+          personName: String(v.personName ?? ''),
+          dayLabel: String(v.dayLabel ?? ''),
+          subsectorName: String(v.subsectorName ?? ''),
+          summary: String(v.summary ?? ''),
+          reason: String(v.reason ?? ''),
+          createdAtIso: String(v.createdAtIso ?? ''),
+        };
+      })
+      .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+
+    return { meta, days, subsectors, people, shifts, goals, reports, changelog };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `schedules/${scheduleId}`);
   }
@@ -320,13 +440,17 @@ export async function savePersonDoc(scheduleId: string, person: Person) {
 export async function deletePersonAndShifts(
   scheduleId: string,
   personId: string,
-  shiftIds: string[]
+  shiftIds: string[],
+  goalIds: string[] = []
 ) {
   const path = `schedules/${scheduleId}/people/${personId}`;
   try {
     const batch = writeBatch(db);
     for (const shiftId of shiftIds) {
       batch.delete(doc(db, 'schedules', scheduleId, 'shifts', shiftId));
+    }
+    for (const goalId of goalIds) {
+      batch.delete(doc(db, 'schedules', scheduleId, 'goals', goalId));
     }
     batch.delete(doc(db, 'schedules', scheduleId, 'people', personId));
     await batch.commit();
@@ -348,6 +472,60 @@ export async function deleteShiftDoc(scheduleId: string, shiftId: string) {
   const path = `schedules/${scheduleId}/shifts/${shiftId}`;
   try {
     await deleteDoc(doc(db, 'schedules', scheduleId, 'shifts', shiftId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveGoalDoc(scheduleId: string, goal: Goal) {
+  const path = `schedules/${scheduleId}/goals/${goal.id}`;
+  try {
+    await setDoc(doc(db, 'schedules', scheduleId, 'goals', goal.id), sanitizeGoal(goal));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteGoalDoc(scheduleId: string, goalId: string) {
+  const path = `schedules/${scheduleId}/goals/${goalId}`;
+  try {
+    await deleteDoc(doc(db, 'schedules', scheduleId, 'goals', goalId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveReportDoc(scheduleId: string, report: ClosingReport) {
+  const path = `schedules/${scheduleId}/reports/${report.id}`;
+  try {
+    await setDoc(doc(db, 'schedules', scheduleId, 'reports', report.id), sanitizeReport(report));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteReportDoc(scheduleId: string, reportId: string) {
+  const path = `schedules/${scheduleId}/reports/${reportId}`;
+  try {
+    await deleteDoc(doc(db, 'schedules', scheduleId, 'reports', reportId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function saveChangeLogDoc(scheduleId: string, entry: ChangeLogEntry) {
+  const path = `schedules/${scheduleId}/changelog/${entry.id}`;
+  try {
+    await setDoc(doc(db, 'schedules', scheduleId, 'changelog', entry.id), sanitizeChangeLog(entry));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteChangeLogDoc(scheduleId: string, logId: string) {
+  const path = `schedules/${scheduleId}/changelog/${logId}`;
+  try {
+    await deleteDoc(doc(db, 'schedules', scheduleId, 'changelog', logId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

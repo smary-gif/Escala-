@@ -37,6 +37,7 @@ export interface Person {
   shortName: string;
   role: string;
   avatarColor: string; // #RRGGBB
+  whatsapp?: string;
   active: boolean;
 }
 
@@ -57,12 +58,84 @@ export interface Shift {
   splitDirection: SplitDirection;
 }
 
+export type NfStatus = 'rascunho' | 'aguardando_nf' | 'nf_emitida' | 'paga';
+
+export interface Goal {
+  id: string;
+  personId: string;
+  title: string;
+  targetDescription: string;
+  bonusValue: number;
+  achieved: boolean;
+  competencia: string;
+  notes: string;
+}
+
+export interface ClosingReport {
+  id: string;
+  title: string;
+  competencia: string;
+  personId: string; // 'ALL' or specific Person ID
+  personName: string;
+  shiftsCount: number;
+  totalHours: number;
+  totalDiarias: number;
+  totalMetas: number;
+  totalNotaFiscal: number;
+  nfStatus: NfStatus;
+  nfNumber: string;
+  notes: string;
+  createdAtIso: string;
+}
+
+export type ChangeLogType =
+  | 'troca_funcao'
+  | 'desistencia'
+  | 'substituicao'
+  | 'troca_horario'
+  | 'inclusao';
+
+export interface ChangeLogEntry {
+  id: string;
+  type: ChangeLogType;
+  personId: string;
+  personName: string;
+  dayLabel: string;
+  subsectorName: string;
+  summary: string;
+  reason: string;
+  createdAtIso: string;
+}
+
 export interface ScheduleWorkspace {
   meta: ScheduleMeta;
   days: ScheduleDay[];
   subsectors: Subsector[];
   people: Person[];
   shifts: Shift[];
+  goals: Goal[];
+  reports: ClosingReport[];
+  changelog: ChangeLogEntry[];
+}
+
+export const ESCALA_FACIL_URL = 'https://escala-facil-consulta.base44.app/';
+
+export function buildWhatsappUrl(phone: string | undefined, message: string): string {
+  const digits = (phone ?? '').replace(/\D/g, '');
+  const withCountry = digits.length >= 10 && digits.length <= 11 ? `55${digits}` : digits;
+  const base = withCountry ? `https://wa.me/${withCountry}` : 'https://wa.me/';
+  return `${base}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildEscalaFacilLink(customUrl?: string): string {
+  const trimmed = customUrl?.trim();
+  return trimmed || ESCALA_FACIL_URL;
+}
+
+export function buildLookupLink(personId: string): string {
+  if (typeof window === 'undefined') return `${ESCALA_FACIL_URL}?consulta=${personId}`;
+  const shareOrigin = window.location.origin.replace('https://ais-dev-', 'https://ais-pre-');
+  return `${shareOrigin}${window.location.pathname}?consulta=${encodeURIComponent(personId)}`;
 }
 
 export function createSafeId(prefix: string): string {

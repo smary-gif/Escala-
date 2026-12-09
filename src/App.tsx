@@ -13,9 +13,15 @@ import { useEffect, useMemo, useState } from 'react';
 import { DayDetailView } from './components/DayDetailView';
 import { OverviewMatrix } from './components/OverviewMatrix';
 import { PeopleManagerView } from './components/PeopleManagerView';
+import { QuickLookupView } from './components/QuickLookupView';
+import { ReportsNfView } from './components/ReportsNfView';
 import {
+  ChangeLogModal,
   DayModal,
+  GoalModal,
+  NfPreviewModal,
   PersonModal,
+  ReportModal,
   ScheduleMetaModal,
   ShiftModal,
   SubsectorModal,
@@ -23,21 +29,31 @@ import {
 import { SubsectorsManagerView } from './components/SubsectorsManagerView';
 import { buildSeedWorkspace } from './data/seedSchedule';
 import { auth, signInWithGoogle, signOutUser } from './lib/firebase';
+import { fetchEscalaFacilChanges } from './services/escalaFacilService';
 import {
+  deleteChangeLogDoc,
   deleteDayAndShifts,
+  deleteGoalDoc,
   deletePersonAndShifts,
+  deleteReportDoc,
   deleteShiftDoc,
   deleteSubsectorAndShifts,
   loadOrSeedUserSchedule,
+  saveChangeLogDoc,
   saveDayDoc,
+  saveGoalDoc,
   savePersonDoc,
+  saveReportDoc,
   saveShiftDoc,
   saveSubsectorDoc,
   updateScheduleMetaDoc,
 } from './services/scheduleService';
 import {
-  computeShiftHours,
+  createSafeId,
   formatBrl,
+  type ChangeLogEntry,
+  type ClosingReport,
+  type Goal,
   type Person,
   type ScheduleDay,
   type ScheduleMeta,
@@ -46,12 +62,25 @@ import {
   type Subsector,
 } from './types/schedule';
 
-type ActiveTab = 'overview' | 'day' | 'people' | 'subsectors';
+type ActiveTab = 'overview' | 'day' | 'lookup' | 'manage' | 'reports';
+
+function getInitialConsultaParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const val = params.get('consulta')?.trim();
+  return val ? val : null;
+}
 
 export default function App() {
   const [workspace, setWorkspace] = useState<ScheduleWorkspace>(() => buildSeedWorkspace());
-  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
-  const [selectedDayId, setSelectedDayId] = useState<string>(() => SEED_DEFAULT_DAY());
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
+    getInitialConsultaParam() ? 'lookup' : 'overview'
+  );
+  const [manageSection, setManageSection] = useState<'people' | 'subsectors'>('people');
+  const [selectedDayId, setSelectedDayId] = useState<string>('day_2026_12_24');
+  const [lookupPersonId, setLookupPersonId] = useState<string>(
+    () => getInitialConsultaParam() || 'per_natalia'
+  );
   const [searchQuery, setSearchQuery] = useState('');
 
   // Auth & Cloud sync state
@@ -60,6 +89,9 @@ export default function App() {
   const [loadingCloud, setLoadingCloud] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [syncingEscalaFacil, setSyncingEscalaFacil] = useState(false);
+  const [lastEscalaFacilSync, setLastEscalaFacilSync] = useState<string | null>(null);
+  const [escalaFacilError, setEscalaFacilError] = useState<string | null>(null);
 
   // Modal states
   const [shiftModalState, setShiftModalState] = useState<{
@@ -85,6 +117,28 @@ export default function App() {
     subsector?: Subsector | null;
   }>({ open: false });
 
+  const [goalModalState, setGoalModalState] = useState<{
+    open: boolean;
+    goal?: Goal | null;
+    defaultPersonId?: string;
+  }>({ open: false });
+
+  const [reportModalState, setReportModalState] = useState<{
+    open: boolean;
+    report?: ClosingReport | null;
+  }>({ open: false });
+
+  const [nfPreviewState, setNfPreviewState] = useState<{
+    open: boolean;
+    personId: string | 'ALL';
+    report?: ClosingReport;
+  }>({ open: false, personId: 'ALL' });
+
+  const [changeLogModalState, setChangeLogModalState] = useState<{
+    open: boolean;
+    defaultPersonId?: string;
+  }>({ open: false });
+
   const [metaModalOpen, setMetaModalOpen] = useState(false);
 
   const [confirmDelete, setConfirmDelete] = useState<{
@@ -101,6 +155,49 @@ export default function App() {
     return unsub;
   }, []);
 
+  const handleSyncEscalaFacil = async (silent = false, targetWs?: ScheduleWorkspace) => {
+    const baseWs = targetWs ?? workspace;
+    setSyncingEscalaFacil(true);
+    setEscalaFacilError(null);
+    try {
+      const { entries, syncedAt } = await fetchEscalaFacilChanges(baseWs.people);
+      setLastEscalaFacilSync(syncedAt);
+
+      const existingIds = new Set(baseWs.changelog.map((c) => c.id));
+      const newEntries = entries.filter((e) => !existingIds.has(e.id));
+
+      if (newEntries.length > 0) {
+        setWorkspace((prev) => {
+          const prevIds = new Set(prev.changelog.map((c) => c.id));
+          const uniqueNew = newEntries.filter((e) => !prevIds.has(e.id));
+          if (uniqueNew.length === 0) return prev;
+          return {
+            ...prev,
+            changelog: [...uniqueNew, ...prev.changelog],
+          };
+        });
+        if (user && baseWs.meta.id !== 'escala_default') {
+          await Promise.all(
+            newEntries.map((entry) => saveChangeLogDoc(baseWs.meta.id, entry))
+          );
+        }
+        if (!silent) {
+          setSyncNotice(`${newEntries.length} movimentação(ões) puxada(s) da Escala Fácil`);
+        }
+      } else if (!silent) {
+        setSyncNotice('Escala Fácil já está atualizada');
+      }
+    } catch (err) {
+      if (!silent) {
+        setEscalaFacilError(
+          err instanceof Error ? err.message : 'Erro ao puxar dados da Escala Fácil'
+        );
+      }
+    } finally {
+      setSyncingEscalaFacil(false);
+    }
+  };
+
   useEffect(() => {
     if (!authReady || !user) return;
     let cancelled = false;
@@ -115,6 +212,7 @@ export default function App() {
           setSelectedDayId(loaded.days[0].id);
         }
         setSyncNotice('Escala sincronizada com a nuvem');
+        void handleSyncEscalaFacil(true, loaded);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -134,6 +232,10 @@ export default function App() {
     const t = window.setTimeout(() => setSyncNotice(null), 3500);
     return () => window.clearTimeout(t);
   }, [syncNotice]);
+
+  useEffect(() => {
+    void handleSyncEscalaFacil(true);
+  }, []);
 
   const sortedDays = useMemo(
     () =>
@@ -156,9 +258,17 @@ export default function App() {
     [workspace.people]
   );
 
-  const totalPayout = useMemo(
+  const totalDiarias = useMemo(
     () => workspace.shifts.reduce((acc, sh) => acc + sh.shiftValue, 0),
     [workspace.shifts]
+  );
+
+  const totalMetasAtingidas = useMemo(
+    () =>
+      workspace.goals
+        .filter((g) => g.achieved)
+        .reduce((acc, g) => acc + g.bonusValue, 0),
+    [workspace.goals]
   );
 
   const handleGoogleSignIn = async () => {
@@ -177,6 +287,46 @@ export default function App() {
     setSyncNotice('Sessão encerrada · modo local ativo');
   };
 
+  const handleSelectLookupPerson = (personId: string) => {
+    setLookupPersonId(personId);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('consulta')) {
+        url.searchParams.set('consulta', personId);
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+  };
+
+  const recordChangeLog = async (
+    entryInput: Omit<ChangeLogEntry, 'id' | 'createdAtIso'>,
+    scheduleIdOverride?: string
+  ) => {
+    const entry: ChangeLogEntry = {
+      ...entryInput,
+      id: createSafeId('log'),
+      createdAtIso: new Date().toISOString().slice(0, 19),
+    };
+    setWorkspace((prev) => ({
+      ...prev,
+      changelog: [entry, ...prev.changelog],
+    }));
+    if (user) {
+      await saveChangeLogDoc(scheduleIdOverride || workspace.meta.id, entry);
+    }
+  };
+
+  const handleDeleteChangeLog = async (entry: ChangeLogEntry) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      changelog: prev.changelog.filter((c) => c.id !== entry.id),
+    }));
+    if (user) {
+      await deleteChangeLogDoc(workspace.meta.id, entry.id);
+      setSyncNotice('Registro removido');
+    }
+  };
+
   // CRUD Handlers
   const handleSaveMeta = async (updates: Partial<ScheduleMeta>) => {
     setWorkspace((prev) => ({
@@ -190,6 +340,11 @@ export default function App() {
   };
 
   const handleSaveShift = async (shift: Shift) => {
+    const prevShift = workspace.shifts.find((s) => s.id === shift.id);
+    const dayMap = new Map(workspace.days.map((d) => [d.id, d]));
+    const subMap = new Map(workspace.subsectors.map((s) => [s.id, s]));
+    const perMap = new Map(workspace.people.map((p) => [p.id, p]));
+
     setWorkspace((prev) => {
       const exists = prev.shifts.some((s) => s.id === shift.id);
       return {
@@ -203,17 +358,95 @@ export default function App() {
       await saveShiftDoc(workspace.meta.id, shift);
       setSyncNotice('Plantão salvo na nuvem');
     }
+
+    if (prevShift) {
+      const newPerson = perMap.get(shift.personId);
+      const oldPerson = perMap.get(prevShift.personId);
+      const newSub = subMap.get(shift.subsectorId);
+      const oldSub = subMap.get(prevShift.subsectorId);
+      const newDay = dayMap.get(shift.dayId);
+      const oldDay = dayMap.get(prevShift.dayId);
+
+      if (prevShift.personId !== shift.personId && newPerson && oldPerson) {
+        await recordChangeLog({
+          type: 'substituicao',
+          personId: newPerson.id,
+          personName: newPerson.fullName,
+          dayLabel: newDay?.dayLabel || '',
+          subsectorName: newSub?.name || '',
+          summary: `${newPerson.fullName} substituiu ${oldPerson.fullName} em ${newSub?.name ?? 'subsetor'} (${newDay?.dayLabel ?? ''})`,
+          reason: '',
+        });
+      } else if (prevShift.subsectorId !== shift.subsectorId && newPerson && oldSub && newSub) {
+        await recordChangeLog({
+          type: 'troca_funcao',
+          personId: newPerson.id,
+          personName: newPerson.fullName,
+          dayLabel: newDay?.dayLabel || '',
+          subsectorName: `${oldSub.name} → ${newSub.name}`,
+          summary: `${newPerson.fullName} trocou de função em ${newDay?.dayLabel ?? ''}: ${oldSub.name} → ${newSub.name}`,
+          reason: '',
+        });
+      } else if (
+        (prevShift.dayId !== shift.dayId ||
+          prevShift.startTime !== shift.startTime ||
+          prevShift.endTime !== shift.endTime) &&
+        newPerson
+      ) {
+        await recordChangeLog({
+          type: 'troca_horario',
+          personId: newPerson.id,
+          personName: newPerson.fullName,
+          dayLabel: newDay?.dayLabel || '',
+          subsectorName: newSub?.name || '',
+          summary: `${newPerson.fullName} alterou horário: ${oldDay?.dayLabel ?? ''} (${prevShift.startTime}–${prevShift.endTime}) → ${newDay?.dayLabel ?? ''} (${shift.startTime}–${shift.endTime})`,
+          reason: '',
+        });
+      }
+    }
   };
 
-  const handleDeleteShift = async (shift: Shift) => {
+  const handleDeleteShift = async (
+    shift: Shift,
+    options?: { isDropout?: boolean; reason?: string }
+  ) => {
+    const person = workspace.people.find((p) => p.id === shift.personId);
+    const day = workspace.days.find((d) => d.id === shift.dayId);
+    const sub = workspace.subsectors.find((s) => s.id === shift.subsectorId);
+
     setWorkspace((prev) => ({
       ...prev,
       shifts: prev.shifts.filter((s) => s.id !== shift.id),
     }));
     if (user) {
       await deleteShiftDoc(workspace.meta.id, shift.id);
-      setSyncNotice('Plantão removido');
+      setSyncNotice(options?.isDropout ? 'Desistência registrada' : 'Plantão removido');
     }
+
+    if (options?.isDropout && person) {
+      await recordChangeLog({
+        type: 'desistencia',
+        personId: person.id,
+        personName: person.fullName,
+        dayLabel: day?.dayLabel || '',
+        subsectorName: sub?.name || '',
+        summary: `${person.fullName} desistiu do plantão de ${day?.dayLabel ?? ''} (${sub?.name ?? ''} · ${shift.startTime}–${shift.endTime})`,
+        reason: options.reason ?? '',
+      });
+    }
+  };
+
+  const requestDropoutShift = (shift: Shift) => {
+    const person = workspace.people.find((p) => p.id === shift.personId);
+    const day = workspace.days.find((d) => d.id === shift.dayId);
+    const sub = workspace.subsectors.find((s) => s.id === shift.subsectorId);
+    setConfirmDelete({
+      title: `Registrar desistência de ${person?.shortName ?? 'colaboradora'}?`,
+      message: `O plantão de ${day?.dayLabel ?? ''} (${sub?.name ?? ''} · ${shift.startTime}–${shift.endTime}) será removido e a desistência aparecerá na Consulta Fácil.`,
+      onConfirm: async () => {
+        await handleDeleteShift(shift, { isDropout: true });
+      },
+    });
   };
 
   const handleSaveDay = async (day: ScheduleDay) => {
@@ -258,6 +491,7 @@ export default function App() {
   };
 
   const handleSavePerson = async (person: Person) => {
+    const prevPerson = workspace.people.find((p) => p.id === person.id);
     setWorkspace((prev) => {
       const exists = prev.people.some((p) => p.id === person.id);
       return {
@@ -271,30 +505,67 @@ export default function App() {
       await savePersonDoc(workspace.meta.id, person);
       setSyncNotice('Colaboradora salva');
     }
+
+    if (prevPerson) {
+      if (prevPerson.role.trim() !== person.role.trim() && (prevPerson.role || person.role)) {
+        await recordChangeLog({
+          type: 'troca_funcao',
+          personId: person.id,
+          personName: person.fullName,
+          dayLabel: '',
+          subsectorName: person.role || 'Sem área definida',
+          summary: `${person.fullName} alterou função principal: ${prevPerson.role || '—'} → ${person.role || '—'}`,
+          reason: '',
+        });
+      }
+      if (prevPerson.active && !person.active) {
+        await recordChangeLog({
+          type: 'desistencia',
+          personId: person.id,
+          personName: person.fullName,
+          dayLabel: '',
+          subsectorName: person.role || '',
+          summary: `${person.fullName} marcada como inativa / saída da escala`,
+          reason: '',
+        });
+      }
+    }
   };
 
   const requestDeletePerson = (person: Person) => {
     const affectedShifts = workspace.shifts.filter((s) => s.personId === person.id);
+    const affectedGoals = workspace.goals.filter((g) => g.personId === person.id);
     setConfirmDelete({
       title: `Remover ${person.fullName}?`,
       message:
-        affectedShifts.length > 0
-          ? `Esta colaboradora possui ${affectedShifts.length} plantão(ões) na escala que também serão removidos.`
+        affectedShifts.length > 0 || affectedGoals.length > 0
+          ? `Esta colaboradora possui ${affectedShifts.length} plantão(ões) e ${affectedGoals.length} meta(s) que também serão removidos.`
           : 'A colaboradora será removida da lista.',
       onConfirm: async () => {
         setWorkspace((prev) => ({
           ...prev,
           people: prev.people.filter((p) => p.id !== person.id),
           shifts: prev.shifts.filter((s) => s.personId !== person.id),
+          goals: prev.goals.filter((g) => g.personId !== person.id),
         }));
         if (user) {
           await deletePersonAndShifts(
             workspace.meta.id,
             person.id,
-            affectedShifts.map((s) => s.id)
+            affectedShifts.map((s) => s.id),
+            affectedGoals.map((g) => g.id)
           );
           setSyncNotice('Colaboradora removida');
         }
+        await recordChangeLog({
+          type: 'desistencia',
+          personId: person.id,
+          personName: person.fullName,
+          dayLabel: '',
+          subsectorName: person.role || '',
+          summary: `${person.fullName} desistiu / saiu da escala (${affectedShifts.length} plantão(ões) liberado(s))`,
+          reason: '',
+        });
       },
     });
   };
@@ -341,6 +612,77 @@ export default function App() {
     });
   };
 
+  const handleSaveGoal = async (goal: Goal) => {
+    setWorkspace((prev) => {
+      const exists = prev.goals.some((g) => g.id === goal.id);
+      return {
+        ...prev,
+        goals: exists
+          ? prev.goals.map((g) => (g.id === goal.id ? goal : g))
+          : [...prev.goals, goal],
+      };
+    });
+    if (user) {
+      await saveGoalDoc(workspace.meta.id, goal);
+      setSyncNotice('Meta salva');
+    }
+  };
+
+  const handleToggleGoalAchieved = async (goal: Goal) => {
+    const updated: Goal = { ...goal, achieved: !goal.achieved };
+    await handleSaveGoal(updated);
+  };
+
+  const handleDeleteGoal = async (goal: Goal) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      goals: prev.goals.filter((g) => g.id !== goal.id),
+    }));
+    if (user) {
+      await deleteGoalDoc(workspace.meta.id, goal.id);
+      setSyncNotice('Meta removida');
+    }
+  };
+
+  const handleSaveSnapshotReport = async (preset: Omit<ClosingReport, 'id'>) => {
+    const report: ClosingReport = {
+      ...preset,
+      id: createSafeId('rep'),
+    };
+    setWorkspace((prev) => ({
+      ...prev,
+      reports: [report, ...prev.reports],
+    }));
+    if (user) {
+      await saveReportDoc(workspace.meta.id, report);
+      setSyncNotice('Fechamento salvo no histórico');
+    } else {
+      setSyncNotice('Fechamento salvo no histórico local');
+    }
+  };
+
+  const handleSaveReport = async (report: ClosingReport) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      reports: prev.reports.map((r) => (r.id === report.id ? report : r)),
+    }));
+    if (user) {
+      await saveReportDoc(workspace.meta.id, report);
+      setSyncNotice('Relatório atualizado');
+    }
+  };
+
+  const handleDeleteReport = async (report: ClosingReport) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      reports: prev.reports.filter((r) => r.id !== report.id),
+    }));
+    if (user) {
+      await deleteReportDoc(workspace.meta.id, report.id);
+      setSyncNotice('Relatório removido');
+    }
+  };
+
   const handleExportCsv = () => {
     const dayMap = new Map(sortedDays.map((d) => [d.id, d]));
     const subMap = new Map(sortedSubsectors.map((s) => [s.id, s]));
@@ -355,11 +697,10 @@ export default function App() {
       'Colaboradora',
       'Entrada',
       'Saida',
-      'Horas',
       'Pausa',
       'Turno Dividido',
       'Observacao',
-      'Valor (R$)',
+      'Diaria (R$)',
     ];
 
     const rows = workspace.shifts
@@ -375,7 +716,6 @@ export default function App() {
         const d = dayMap.get(sh.dayId);
         const sub = subMap.get(sh.subsectorId);
         const p = perMap.get(sh.personId);
-        const hrs = computeShiftHours(sh.startTime, sh.endTime);
         return [
           d?.dateIso ?? '',
           d?.weekday ?? '',
@@ -385,7 +725,6 @@ export default function App() {
           p?.fullName ?? '',
           sh.startTime,
           sh.endTime,
-          String(hrs),
           sh.breakStart && sh.breakEnd ? `${sh.breakStart}-${sh.breakEnd}` : '-',
           sh.isSplitShift ? 'Sim' : 'Não',
           sh.splitNote || '',
@@ -428,9 +767,10 @@ export default function App() {
             {(
               [
                 ['overview', 'Visão Geral'],
-                ['day', 'Escala por Dia'],
-                ['people', 'Colaboradoras'],
-                ['subsectors', 'Subsetores'],
+                ['day', 'Por Dia'],
+                ['lookup', 'Consulta Fácil'],
+                ['manage', 'Equipe & Áreas'],
+                ['reports', 'Relatórios NF'],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -472,8 +812,9 @@ export default function App() {
             [
               ['overview', 'Visão Geral'],
               ['day', 'Por Dia'],
-              ['people', 'Colaboradoras'],
-              ['subsectors', 'Subsetores'],
+              ['lookup', 'Consulta'],
+              ['manage', 'Equipe'],
+              ['reports', 'Relatórios NF'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -491,7 +832,7 @@ export default function App() {
       </header>
 
       <main id="top" className="flex-1 max-w-[1280px] w-full mx-auto px-4 sm:px-8 py-6 space-y-6">
-        {/* Hero Banner matching ClickCannabis PDF */}
+        {/* Hero Banner */}
         <section className="rounded-2xl bg-gradient-to-r from-[#7C224A] via-[#8E2955] to-[#A63A66] text-white p-6 sm:p-7 flex flex-wrap items-center justify-between gap-6">
           <div className="flex items-center gap-4 min-w-0">
             <div className="w-12 h-12 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
@@ -540,18 +881,24 @@ export default function App() {
               {workspace.shifts.length}
             </div>
             <div className="text-xs text-[#6B5460] mt-1">
-              plantões · <span className="font-mono tabular-nums">{formatBrl(totalPayout)}</span>
+              plantões · <span className="font-mono tabular-nums">{formatBrl(totalDiarias)}</span>
             </div>
           </div>
-          <div className="bg-white border border-[#ECE0E6] rounded-xl p-4 sm:p-5 text-center">
+          <button
+            type="button"
+            onClick={() => setActiveTab('reports')}
+            className="bg-white border border-[#ECE0E6] hover:border-[#8E2955] rounded-xl p-4 sm:p-5 text-center transition-colors"
+          >
             <div className="font-mono tabular-nums text-2xl sm:text-3xl font-bold text-[#7C224A]">
-              {sortedSubsectors.length}
+              {formatBrl(totalDiarias + totalMetasAtingidas)}
             </div>
-            <div className="text-xs text-[#6B5460] mt-1">subsetores ativos</div>
-          </div>
+            <div className="text-xs text-[#6B5460] mt-1">
+              diárias + metas (NF)
+            </div>
+          </button>
         </section>
 
-        {/* Workspace Toolbar: Search, Export, Print, Cloud Auth */}
+        {/* Workspace Toolbar */}
         <section className="no-print flex flex-wrap items-center justify-between gap-3 bg-white border border-[#ECE0E6] rounded-xl px-4 py-3">
           <div className="relative flex-1 min-w-[220px] max-w-sm">
             <Search className="w-4 h-4 text-[#8A717E] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -559,7 +906,7 @@ export default function App() {
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filtrar colaboradora ou subsetor..."
+              placeholder="Buscar colaboradora, subsetor ou relatório..."
               className="w-full pl-9 pr-3 py-1.5 text-xs text-[#1F151A] bg-[#FCF8FA] border border-[#E8D9E1] rounded-lg focus:outline-none focus:border-[#8E2955]"
             />
           </div>
@@ -617,7 +964,6 @@ export default function App() {
           </div>
         </section>
 
-        {/* Loading skeleton when syncing from Firestore */}
         {loadingCloud ? (
           <div className="bg-white border border-[#ECE0E6] rounded-xl p-6 space-y-4">
             <div className="h-5 w-48 bg-[#F3EAEF] rounded animate-pulse" />
@@ -666,21 +1012,26 @@ export default function App() {
                 onAddShift={(dayId, subsectorId) =>
                   setShiftModalState({ open: true, dayId, subsectorId })
                 }
-                onDeleteShift={handleDeleteShift}
+                onDeleteShift={(shift) => handleDeleteShift(shift)}
                 onAddSubsector={() => setSubsectorModalState({ open: true })}
               />
             )}
 
-            {activeTab === 'people' && (
-              <PeopleManagerView
+            {activeTab === 'lookup' && (
+              <QuickLookupView
+                brandName={workspace.meta.brandName}
                 people={sortedPeople}
-                shifts={workspace.shifts}
                 days={sortedDays}
                 subsectors={sortedSubsectors}
+                shifts={workspace.shifts}
+                goals={workspace.goals}
+                changelog={workspace.changelog}
                 searchQuery={searchQuery}
-                onAddPerson={() => setPersonModalState({ open: true })}
-                onEditPerson={(person) => setPersonModalState({ open: true, person })}
-                onDeletePerson={requestDeletePerson}
+                selectedPersonId={lookupPersonId}
+                syncingEscalaFacil={syncingEscalaFacil}
+                lastEscalaFacilSync={lastEscalaFacilSync}
+                escalaFacilError={escalaFacilError}
+                onSelectPerson={handleSelectLookupPerson}
                 onEditShift={(shift) => setShiftModalState({ open: true, shift })}
                 onAddShiftForPerson={(personId) =>
                   setShiftModalState({
@@ -690,16 +1041,98 @@ export default function App() {
                     subsectorId: sortedSubsectors[0]?.id,
                   })
                 }
+                onReportDropout={requestDropoutShift}
+                onOpenNfPreview={(personId) => setNfPreviewState({ open: true, personId })}
+                onAddChangeLog={(personId) =>
+                  setChangeLogModalState({ open: true, defaultPersonId: personId })
+                }
+                onDeleteChangeLog={handleDeleteChangeLog}
+                onSyncEscalaFacil={() => void handleSyncEscalaFacil(false)}
               />
             )}
 
-            {activeTab === 'subsectors' && (
-              <SubsectorsManagerView
+            {activeTab === 'manage' && (
+              <div className="space-y-6">
+                <div className="flex items-center gap-1 p-1 bg-[#F5EDF1] rounded-lg w-fit no-print">
+                  <button
+                    type="button"
+                    onClick={() => setManageSection('people')}
+                    className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      manageSection === 'people'
+                        ? 'bg-white text-[#7C224A] shadow-sm'
+                        : 'text-[#6B5460] hover:text-[#1F151A]'
+                    }`}
+                  >
+                    Colaboradoras ({sortedPeople.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setManageSection('subsectors')}
+                    className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      manageSection === 'subsectors'
+                        ? 'bg-white text-[#7C224A] shadow-sm'
+                        : 'text-[#6B5460] hover:text-[#1F151A]'
+                    }`}
+                  >
+                    Subsetores ({sortedSubsectors.length})
+                  </button>
+                </div>
+
+                {manageSection === 'people' ? (
+                  <PeopleManagerView
+                    people={sortedPeople}
+                    shifts={workspace.shifts}
+                    days={sortedDays}
+                    subsectors={sortedSubsectors}
+                    searchQuery={searchQuery}
+                    onAddPerson={() => setPersonModalState({ open: true })}
+                    onEditPerson={(person) => setPersonModalState({ open: true, person })}
+                    onDeletePerson={requestDeletePerson}
+                    onEditShift={(shift) => setShiftModalState({ open: true, shift })}
+                    onAddShiftForPerson={(personId) =>
+                      setShiftModalState({
+                        open: true,
+                        personId,
+                        dayId: sortedDays[0]?.id,
+                        subsectorId: sortedSubsectors[0]?.id,
+                      })
+                    }
+                  />
+                ) : (
+                  <SubsectorsManagerView
+                    subsectors={sortedSubsectors}
+                    shifts={workspace.shifts}
+                    onAddSubsector={() => setSubsectorModalState({ open: true })}
+                    onEditSubsector={(subsector) =>
+                      setSubsectorModalState({ open: true, subsector })
+                    }
+                    onDeleteSubsector={requestDeleteSubsector}
+                  />
+                )}
+              </div>
+            )}
+
+            {activeTab === 'reports' && (
+              <ReportsNfView
+                people={sortedPeople}
+                days={sortedDays}
                 subsectors={sortedSubsectors}
                 shifts={workspace.shifts}
-                onAddSubsector={() => setSubsectorModalState({ open: true })}
-                onEditSubsector={(subsector) => setSubsectorModalState({ open: true, subsector })}
-                onDeleteSubsector={requestDeleteSubsector}
+                goals={workspace.goals}
+                reports={workspace.reports}
+                searchQuery={searchQuery}
+                onAddGoal={(personId) =>
+                  setGoalModalState({ open: true, defaultPersonId: personId })
+                }
+                onEditGoal={(goal) => setGoalModalState({ open: true, goal })}
+                onToggleGoalAchieved={handleToggleGoalAchieved}
+                onDeleteGoal={handleDeleteGoal}
+                onSaveSnapshotReport={handleSaveSnapshotReport}
+                onEditReport={(report) => setReportModalState({ open: true, report })}
+                onDeleteReport={handleDeleteReport}
+                onOpenNfPreview={(personId, report) =>
+                  setNfPreviewState({ open: true, personId, report })
+                }
               />
             )}
           </>
@@ -765,6 +1198,56 @@ export default function App() {
         />
       )}
 
+      {goalModalState.open && (
+        <GoalModal
+          initialGoal={goalModalState.goal}
+          defaultPersonId={goalModalState.defaultPersonId}
+          people={sortedPeople}
+          onSave={handleSaveGoal}
+          onDelete={handleDeleteGoal}
+          onClose={() => setGoalModalState({ open: false })}
+        />
+      )}
+
+      {reportModalState.open && reportModalState.report && (
+        <ReportModal
+          initialReport={reportModalState.report}
+          onSave={handleSaveReport}
+          onDelete={handleDeleteReport}
+          onClose={() => setReportModalState({ open: false })}
+        />
+      )}
+
+      {nfPreviewState.open && (
+        <NfPreviewModal
+          personId={nfPreviewState.personId}
+          report={nfPreviewState.report}
+          brandName={workspace.meta.brandName}
+          scheduleTitle={workspace.meta.title}
+          people={sortedPeople}
+          days={sortedDays}
+          subsectors={sortedSubsectors}
+          shifts={workspace.shifts}
+          goals={workspace.goals}
+          onSaveAsReport={handleSaveSnapshotReport}
+          onClose={() => setNfPreviewState({ open: false, personId: 'ALL' })}
+        />
+      )}
+
+      {changeLogModalState.open && (
+        <ChangeLogModal
+          people={sortedPeople}
+          days={sortedDays}
+          subsectors={sortedSubsectors}
+          defaultPersonId={changeLogModalState.defaultPersonId}
+          onSave={async (entry) => {
+            await recordChangeLog(entry);
+            setSyncNotice('Movimentação registrada');
+          }}
+          onClose={() => setChangeLogModalState({ open: false })}
+        />
+      )}
+
       {metaModalOpen && (
         <ScheduleMetaModal
           meta={workspace.meta}
@@ -811,8 +1294,4 @@ export default function App() {
       )}
     </div>
   );
-}
-
-function SEED_DEFAULT_DAY(): string {
-  return 'day_2026_12_24';
 }

@@ -189,6 +189,12 @@
           "pattern": "^#[0-9a-fA-F]{6}$",
           "description": "Avatar badge background hex"
         },
+        "whatsapp": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30,
+          "description": "WhatsApp phone number for direct sharing"
+        },
         "active": {
           "type": "boolean",
           "description": "Whether collaborator is active"
@@ -293,6 +299,209 @@
         "isSplitShift",
         "splitDirection"
       ]
+    },
+    "Goal": {
+      "title": "Goal",
+      "description": "Performance goal or bonus entry linked to a collaborator for Nota Fiscal calculation.",
+      "type": "object",
+      "properties": {
+        "personId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reference to Person ID"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Goal name e.g. Meta de Atendimentos"
+        },
+        "targetDescription": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Criteria or target detail"
+        },
+        "bonusValue": {
+          "type": "number",
+          "description": "Goal bonus value in BRL"
+        },
+        "achieved": {
+          "type": "boolean",
+          "description": "Whether the goal bonus is achieved and included in NF"
+        },
+        "competencia": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Billing period label e.g. 12/2026"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Additional observations"
+        }
+      },
+      "required": [
+        "personId",
+        "title",
+        "bonusValue",
+        "achieved",
+        "competencia"
+      ]
+    },
+    "ClosingReport": {
+      "title": "ClosingReport",
+      "description": "Saved financial closing report snapshot for Nota Fiscal tracking and history.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Report title"
+        },
+        "competencia": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Reference period for NF"
+        },
+        "personId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Person ID or ALL for team-wide report"
+        },
+        "personName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Collaborator or team label"
+        },
+        "shiftsCount": {
+          "type": "number",
+          "description": "Total shifts in report"
+        },
+        "totalHours": {
+          "type": "number",
+          "description": "Total worked hours"
+        },
+        "totalDiarias": {
+          "type": "number",
+          "description": "Sum of daily shift rates in BRL"
+        },
+        "totalMetas": {
+          "type": "number",
+          "description": "Sum of achieved goal bonuses in BRL"
+        },
+        "totalNotaFiscal": {
+          "type": "number",
+          "description": "Total Nota Fiscal value (diarias + metas)"
+        },
+        "nfStatus": {
+          "type": "string",
+          "enum": ["rascunho", "aguardando_nf", "nf_emitida", "paga"],
+          "description": "Invoice emission and payment status"
+        },
+        "nfNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Issued Nota Fiscal number"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Service description or NF observations"
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 30,
+          "description": "ISO date or timestamp string"
+        }
+      },
+      "required": [
+        "title",
+        "competencia",
+        "personId",
+        "personName",
+        "shiftsCount",
+        "totalHours",
+        "totalDiarias",
+        "totalMetas",
+        "totalNotaFiscal",
+        "nfStatus",
+        "createdAtIso"
+      ]
+    },
+    "ChangeLogEntry": {
+      "title": "ChangeLogEntry",
+      "description": "Audit log entry for role swaps, subsector changes, and shift dropouts.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["troca_funcao", "desistencia", "substituicao", "troca_horario", "inclusao"],
+          "description": "Category of schedule change"
+        },
+        "personId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Affected collaborator ID or ALL"
+        },
+        "personName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Affected collaborator display name"
+        },
+        "dayLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30,
+          "description": "Day label if shift-related"
+        },
+        "subsectorName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Subsector name"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220,
+          "description": "Human-readable change summary"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Optional reason or note"
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 30,
+          "description": "Timestamp string"
+        }
+      },
+      "required": [
+        "type",
+        "personId",
+        "personName",
+        "summary",
+        "createdAtIso"
+      ]
     }
   },
   "firestore": {
@@ -315,6 +524,18 @@
     "/schedules/{scheduleId}/shifts/{shiftId}": {
       "schema": { "$ref": "#/entities/Shift" },
       "description": "Shift assignments linking day, subsector, and collaborator."
+    },
+    "/schedules/{scheduleId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/Goal" },
+      "description": "Collaborator goal bonuses for Nota Fiscal calculation."
+    },
+    "/schedules/{scheduleId}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ClosingReport" },
+      "description": "Historical closing reports for Nota Fiscal emission."
+    },
+    "/schedules/{scheduleId}/changelog/{logId}": {
+      "schema": { "$ref": "#/entities/ChangeLogEntry" },
+      "description": "History of role changes, shift swaps, and dropouts."
     }
   }
 }

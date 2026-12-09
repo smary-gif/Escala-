@@ -126,39 +126,47 @@ export function OverviewMatrix({
                 <th className="py-3.5 px-4 text-xs font-semibold text-[#6B5460] w-[230px] sticky left-0 bg-[#FCF8FA] z-10 border-r border-[#F3EAEF]">
                   Subsetor
                 </th>
-                {days.map((day) => (
-                  <th
-                    key={day.id}
-                    className="py-3 px-2.5 text-center align-top min-w-[104px] group relative"
-                  >
-                    <div className="flex flex-col items-center gap-0.5">
+                {days.map((day) => {
+                  const dayCount = new Set(
+                    shifts.filter((s) => s.dayId === day.id).map((s) => s.personId)
+                  ).size;
+                  return (
+                    <th
+                      key={day.id}
+                      className="py-3 px-2.5 text-center align-top min-w-[104px] group relative"
+                    >
+                      <div className="flex flex-col items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onSelectDayView(day.id)}
+                          className="font-mono tabular-nums text-sm font-semibold text-[#1F151A] hover:text-[#8E2955] transition-colors whitespace-nowrap"
+                          title="Abrir escala detalhada do dia"
+                        >
+                          {day.dayLabel}
+                        </button>
+                        <span className="text-[11px] text-[#6B5460] whitespace-nowrap">
+                          {formatWeekdayShort(day.weekday)}
+                        </span>
+                        {day.holidayTag && (
+                          <span className="text-[11px] font-semibold text-[#8E2955] whitespace-nowrap">
+                            {day.holidayTag}
+                          </span>
+                        )}
+                        <span className="font-mono tabular-nums text-[11px] font-medium text-[#7C224A] mt-0.5 whitespace-nowrap">
+                          {dayCount} {dayCount === 1 ? 'menina' : 'meninas'}
+                        </span>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => onSelectDayView(day.id)}
-                        className="font-mono tabular-nums text-sm font-semibold text-[#1F151A] hover:text-[#8E2955] transition-colors whitespace-nowrap"
-                        title="Abrir escala detalhada do dia"
+                        onClick={() => onEditDay(day)}
+                        aria-label={`Editar dia ${day.dayLabel}`}
+                        className="no-print absolute top-2 right-1.5 opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-[#8E2955] hover:bg-[#F7ECF1] transition-opacity"
                       >
-                        {day.dayLabel}
+                        <Pencil className="w-3 h-3" />
                       </button>
-                      <span className="text-[11px] text-[#6B5460] whitespace-nowrap">
-                        {formatWeekdayShort(day.weekday)}
-                      </span>
-                      {day.holidayTag && (
-                        <span className="text-[11px] font-semibold text-[#8E2955] whitespace-nowrap">
-                          {day.holidayTag}
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onEditDay(day)}
-                      aria-label={`Editar dia ${day.dayLabel}`}
-                      className="no-print absolute top-2 right-1.5 opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-[#8E2955] hover:bg-[#F7ECF1] transition-opacity"
-                    >
-                      <Pencil className="w-3 h-3" />
-                    </button>
-                  </th>
-                ))}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F3EAEF]">
@@ -272,10 +280,10 @@ export function OverviewMatrix({
                 ))}
               </tr>
 
-              {/* Colaboradoras headcount row */}
+              {/* Total de meninas no dia */}
               <tr className="bg-[#FAF5F7]">
                 <td className="py-2.5 px-4 text-xs font-semibold text-[#5A3D4B] sticky left-0 bg-[#FAF5F7] z-10 border-r border-[#EFE4EA]">
-                  Colaboradoras
+                  Total de meninas no dia
                 </td>
                 {days.map((day) => {
                   const uniquePeople = new Set(
@@ -284,9 +292,9 @@ export function OverviewMatrix({
                   return (
                     <td
                       key={`count_${day.id}`}
-                      className="py-2.5 px-2 text-center font-mono tabular-nums text-xs font-semibold text-[#1F151A] border-l border-[#EFE4EA]"
+                      className="py-2.5 px-2 text-center font-mono tabular-nums text-xs font-bold text-[#7C224A] border-l border-[#EFE4EA]"
                     >
-                      {uniquePeople.size}
+                      {uniquePeople.size} {uniquePeople.size === 1 ? 'menina' : 'meninas'}
                     </td>
                   );
                 })}

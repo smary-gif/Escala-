@@ -77,6 +77,9 @@ export function DayDetailView({
         <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#F5EDF1] rounded-lg">
           {days.map((day) => {
             const active = day.id === activeDay.id;
+            const dayCount = new Set(
+              shifts.filter((s) => s.dayId === day.id).map((s) => s.personId)
+            ).size;
             return (
               <button
                 key={day.id}
@@ -93,6 +96,9 @@ export function DayDetailView({
                 {day.holidayTag && (
                   <span className="ml-1.5 text-[#8E2955] font-semibold">· {day.holidayTag}</span>
                 )}
+                <span className="ml-1.5 font-mono tabular-nums opacity-75">
+                  ({dayCount})
+                </span>
               </button>
             );
           })}
@@ -127,7 +133,10 @@ export function DayDetailView({
             </div>
             <p className="text-xs sm:text-sm text-white/90 mt-1 tabular-nums">
               Funcionamento das {activeDay.openTime} às {activeDay.closeTime} ·{' '}
-              {uniqueCollaborators} colaboradora(s) · {formatBrl(dayTotalPayout)} total
+              <span className="font-semibold">
+                Total de {uniqueCollaborators} {uniqueCollaborators === 1 ? 'menina' : 'meninas'} no dia
+              </span>{' '}
+              · {formatBrl(dayTotalPayout)} total
               {activeDay.notes ? ` · ${activeDay.notes}` : ''}
             </p>
           </div>

@@ -1,4 +1,13 @@
-import type { Person, ScheduleDay, ScheduleWorkspace, Shift, Subsector } from '../types/schedule';
+import type {
+  ChangeLogEntry,
+  ClosingReport,
+  Goal,
+  Person,
+  ScheduleDay,
+  ScheduleWorkspace,
+  Shift,
+  Subsector,
+} from '../types/schedule';
 
 export const SEED_DAYS: ScheduleDay[] = [
   {
@@ -307,6 +316,83 @@ export const SEED_SHIFTS: Shift[] = RAW_SHIFTS.map((item, idx) => {
   };
 });
 
+export const SEED_GOALS: Goal[] = [
+  {
+    id: 'goal_001',
+    personId: 'per_ana',
+    title: 'Meta de SLA Chat Geral',
+    targetDescription: 'Tempo médio de resposta abaixo de 3 min nos plantões de fim de ano',
+    bonusValue: 120,
+    achieved: true,
+    competencia: '12/2026',
+    notes: 'Incluir na NF de dezembro/janeiro',
+  },
+  {
+    id: 'goal_002',
+    personId: 'per_katlen',
+    title: 'Meta de Cobertura Integral',
+    targetDescription: 'Cobertura dos 8 dias de escala com 100% de aderência',
+    bonusValue: 200,
+    achieved: true,
+    competencia: '12/2026',
+    notes: 'Meta atingida conforme acompanhamento',
+  },
+  {
+    id: 'goal_003',
+    personId: 'per_brenda',
+    title: 'Meta de Auditoria Zero Pendências',
+    targetDescription: 'Fechamento de filas de auditoria ao final de cada turno',
+    bonusValue: 150,
+    achieved: false,
+    competencia: '12/2026',
+    notes: 'Aguardando validação final do período',
+  },
+];
+
+export const SEED_REPORTS: ClosingReport[] = [
+  {
+    id: 'rep_fim_de_ano_2026',
+    title: 'Fechamento Geral · Escala de Fim de Ano',
+    competencia: '24/12/2026 a 03/01/2027',
+    personId: 'ALL',
+    personName: 'Equipe Completa (17 colaboradoras)',
+    shiftsCount: 78,
+    totalHours: 760,
+    totalDiarias: 11400,
+    totalMetas: 320,
+    totalNotaFiscal: 11720,
+    nfStatus: 'aguardando_nf',
+    nfNumber: '',
+    notes: 'Consolidado inicial das diárias de plantão (R$ 150 / R$ 75 turno dividido) somado às metas atingidas.',
+    createdAtIso: '2026-12-09',
+  },
+];
+
+export const SEED_CHANGELOG: ChangeLogEntry[] = [
+  {
+    id: 'log_001',
+    type: 'troca_funcao',
+    personId: 'per_carla',
+    personName: 'Carla',
+    dayLabel: '31/12',
+    subsectorName: 'Suporte aos Médicos → Confirmação',
+    summary: 'Carla atua em turno dividido: Suporte aos Médicos (08:00–13:00) e Confirmação (13:00–18:00).',
+    reason: 'Cobertura combinada de fim de ano',
+    createdAtIso: '2026-12-09 09:00',
+  },
+  {
+    id: 'log_002',
+    type: 'troca_funcao',
+    personId: 'per_isabel',
+    personName: 'Isabel Bach',
+    dayLabel: '03/01',
+    subsectorName: 'Confirmação → Suporte aos Médicos',
+    summary: 'Isabel Bach atua em turno dividido: Confirmação (08:00–13:00) e Suporte aos Médicos (13:00–18:00).',
+    reason: 'Cobertura combinada de domingo',
+    createdAtIso: '2026-12-09 09:05',
+  },
+];
+
 export function buildSeedWorkspace(ownerId = 'local_preview'): ScheduleWorkspace {
   return {
     meta: {
@@ -321,5 +407,8 @@ export function buildSeedWorkspace(ownerId = 'local_preview'): ScheduleWorkspace
     subsectors: SEED_SUBSECTORS.map((s) => ({ ...s })),
     people: SEED_PEOPLE.map((p) => ({ ...p })),
     shifts: SEED_SHIFTS.map((sh) => ({ ...sh })),
+    goals: SEED_GOALS.map((g) => ({ ...g })),
+    reports: SEED_REPORTS.map((r) => ({ ...r })),
+    changelog: SEED_CHANGELOG.map((c) => ({ ...c })),
   };
 }

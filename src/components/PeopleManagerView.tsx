@@ -1,6 +1,8 @@
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { MessageCircle, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
+  buildWhatsappUrl,
   computeShiftHours,
+  ESCALA_FACIL_URL,
   formatBrl,
   formatHoursLabel,
   getInitials,
@@ -130,6 +132,9 @@ export function PeopleManagerView({
                             </div>
                             <div className="text-xs text-[#6B5460]">
                               {person.role || 'Equipe de atendimento'}
+                              {person.whatsapp ? (
+                                <span className="font-mono tabular-nums"> · {person.whatsapp}</span>
+                              ) : null}
                               {!person.active && ' · Inativa'}
                             </div>
                           </div>
@@ -177,6 +182,19 @@ export function PeopleManagerView({
 
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center justify-end gap-1">
+                          <a
+                            href={buildWhatsappUrl(
+                              person.whatsapp,
+                              `Oi ${person.shortName}! Confira seus plantões (${personShifts.length}) e valor de diárias (${formatBrl(totalValue)}). Escala Fácil: ${ESCALA_FACIL_URL}`
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Enviar escala no WhatsApp"
+                            aria-label={`Enviar WhatsApp para ${person.fullName}`}
+                            className="p-1.5 text-[#0B7A53] hover:bg-[#EAF6F0] rounded transition-colors"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                          </a>
                           <button
                             type="button"
                             onClick={() => onAddShiftForPerson(person.id)}

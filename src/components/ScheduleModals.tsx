@@ -1,11 +1,32 @@
-import { AlertTriangle, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  FileDown,
+  MessageCircle,
+  Printer,
+  Trash2,
+  UserX,
+  X,
+} from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
+import {
+  computeWeeklyNfBreakdown,
+  downloadNfPdf,
+  shareNfPdfViaWhatsApp,
+} from '../lib/nfPdf';
 import {
   AVATAR_COLOR_PRESETS,
   computeShiftHours,
   createSafeId,
+  formatBrl,
   formatHoursLabel,
   SUBSECTOR_COLOR_PRESETS,
+  type ChangeLogEntry,
+  type ChangeLogType,
+  type ClosingReport,
+  type Goal,
+  type NfStatus,
   type Person,
   type ScheduleDay,
   type ScheduleMeta,
@@ -94,7 +115,7 @@ export function ShiftModal({
   people: Person[];
   existingShifts: Shift[];
   onSave: (shift: Shift) => Promise<void> | void;
-  onDelete?: (shift: Shift) => Promise<void> | void;
+  onDelete?: (shift: Shift, options?: { isDropout?: boolean; reason?: string }) => Promise<void> | void;
   onQuickAddPerson: () => void;
   onClose: () => void;
 }) {
@@ -382,19 +403,32 @@ export function ShiftModal({
           </div>
         )}
 
-        <div className="pt-3 border-t border-[#EFE4EA] flex items-center justify-between gap-3">
+        <div className="pt-3 border-t border-[#EFE4EA] flex flex-wrap items-center justify-between gap-2">
           {initialShift && onDelete ? (
-            <button
-              type="button"
-              onClick={async () => {
-                await onDelete(initialShift);
-                onClose();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2] rounded-lg transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Excluir
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  await onDelete(initialShift, { isDropout: true });
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#B45309] bg-[#FEF3C7]/70 hover:bg-[#FEF3C7] rounded-lg transition-colors"
+              >
+                <UserX className="w-3.5 h-3.5" />
+                Desistência
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onDelete(initialShift);
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2] rounded-lg transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Excluir
+              </button>
+            </div>
           ) : (
             <span />
           )}
@@ -641,6 +675,7 @@ export function PersonModal({
   const [fullName, setFullName] = useState(initialPerson?.fullName || '');
   const [shortName, setShortName] = useState(initialPerson?.shortName || '');
   const [role, setRole] = useState(initialPerson?.role || '');
+  const [whatsapp, setWhatsapp] = useState(initialPerson?.whatsapp || '');
   const [avatarColor, setAvatarColor] = useState(
     initialPerson?.avatarColor || AVATAR_COLOR_PRESETS[0]
   );
@@ -664,6 +699,7 @@ export function PersonModal({
         fullName: fullName.trim(),
         shortName: shortName.trim() || fullName.trim().split(' ')[0],
         role: role.trim(),
+        whatsapp: whatsapp.trim(),
         avatarColor,
         active,
       });
@@ -710,17 +746,31 @@ export function PersonModal({
           </div>
           <div>
             <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
-              Função / Área principal
+              WhatsApp (com DDD)
             </label>
             <input
-              type="text"
-              maxLength={80}
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              placeholder="Ex: Auditoria, Chat geral"
-              className={INPUT_CLASS}
+              type="tel"
+              maxLength={30}
+              value={whatsapp}
+              onChange={(e) => setWhatsapp(e.target.value)}
+              placeholder="Ex: (11) 99999-9999"
+              className={`${INPUT_CLASS} font-mono tabular-nums`}
             />
           </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+            Função / Área principal
+          </label>
+          <input
+            type="text"
+            maxLength={80}
+            value={role}
+            onChange={(e) => setRole(e.target.value)}
+            placeholder="Ex: Auditoria, Chat geral"
+            className={INPUT_CLASS}
+          />
         </div>
 
         <div>
@@ -1059,3 +1109,792 @@ export function ScheduleMetaModal({
     </ModalShell>
   );
 }
+
+// 6. GOAL MODAL
+export function GoalModal({
+  initialGoal,
+  defaultPersonId,
+  people,
+  onSave,
+  onDelete,
+  onClose,
+}: {
+  initialGoal?: Goal | null;
+  defaultPersonId?: string;
+  people: Person[];
+  onSave: (goal: Goal) => Promise<void> | void;
+  onDelete?: (goal: Goal) => Promise<void> | void;
+  onClose: () => void;
+}) {
+  const [personId, setPersonId] = useState(
+    initialGoal?.personId || defaultPersonId || people[0]?.id || ''
+  );
+  const [title, setTitle] = useState(initialGoal?.title || '');
+  const [targetDescription, setTargetDescription] = useState(
+    initialGoal?.targetDescription || ''
+  );
+  const [bonusValue, setBonusValue] = useState(initialGoal?.bonusValue ?? 100);
+  const [competencia, setCompetencia] = useState(initialGoal?.competencia || '12/2026');
+  const [achieved, setAchieved] = useState(initialGoal?.achieved ?? true);
+  const [notes, setNotes] = useState(initialGoal?.notes || '');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!personId || !title.trim()) return;
+    setSaving(true);
+    try {
+      await onSave({
+        id: initialGoal?.id || createSafeId('goal'),
+        personId,
+        title: title.trim(),
+        targetDescription: targetDescription.trim(),
+        bonusValue: Math.max(0, Number(bonusValue) || 0),
+        achieved,
+        competencia: competencia.trim() || '12/2026',
+        notes: notes.trim(),
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title={initialGoal ? 'Editar meta / bonificação' : 'Incluir meta / bonificação'}
+      subtitle="Defina a meta e o bônus que será somado às diárias na Nota Fiscal."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Colaboradora</label>
+          <select
+            value={personId}
+            onChange={(e) => setPersonId(e.target.value)}
+            className={INPUT_CLASS}
+            required
+          >
+            {people.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.fullName}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Título da meta</label>
+          <input
+            type="text"
+            maxLength={100}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Ex: Meta de SLA / Atendimentos"
+            className={INPUT_CLASS}
+            required
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+              Valor do bônus (R$)
+            </label>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={bonusValue}
+              onChange={(e) => setBonusValue(Number(e.target.value))}
+              className={`${INPUT_CLASS} font-mono tabular-nums`}
+              required
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Competência</label>
+            <input
+              type="text"
+              maxLength={40}
+              value={competencia}
+              onChange={(e) => setCompetencia(e.target.value)}
+              placeholder="Ex: 12/2026"
+              className={INPUT_CLASS}
+              required
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+            Critério / Descrição da meta
+          </label>
+          <input
+            type="text"
+            maxLength={160}
+            value={targetDescription}
+            onChange={(e) => setTargetDescription(e.target.value)}
+            placeholder="Ex: 100% de presença nos plantões e SLA abaixo de 3 min"
+            className={INPUT_CLASS}
+          />
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1F151A] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={achieved}
+            onChange={(e) => setAchieved(e.target.checked)}
+            className="accent-[#8E2955] rounded"
+          />
+          Meta atingida (somar valor na Nota Fiscal)
+        </label>
+
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Observações</label>
+          <input
+            type="text"
+            maxLength={200}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            className={INPUT_CLASS}
+          />
+        </div>
+
+        <div className="pt-3 border-t border-[#EFE4EA] flex items-center justify-between gap-3">
+          {initialGoal && onDelete ? (
+            <button
+              type="button"
+              onClick={async () => {
+                await onDelete(initialGoal);
+                onClose();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2] rounded-lg"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Excluir
+            </button>
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-medium text-[#5A3D4B] hover:bg-[#FAF1F5] rounded-lg"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-xs font-medium text-white bg-[#8E2955] hover:bg-[#7C224A] rounded-lg"
+            >
+              {saving ? 'Salvando...' : initialGoal ? 'Salvar meta' : 'Adicionar meta'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+// 7. CLOSING REPORT MODAL
+export function ReportModal({
+  initialReport,
+  onSave,
+  onDelete,
+  onClose,
+}: {
+  initialReport: ClosingReport;
+  onSave: (report: ClosingReport) => Promise<void> | void;
+  onDelete?: (report: ClosingReport) => Promise<void> | void;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState(initialReport.title);
+  const [competencia, setCompetencia] = useState(initialReport.competencia);
+  const [totalDiarias, setTotalDiarias] = useState(initialReport.totalDiarias);
+  const [totalMetas, setTotalMetas] = useState(initialReport.totalMetas);
+  const [nfStatus, setNfStatus] = useState<NfStatus>(initialReport.nfStatus);
+  const [nfNumber, setNfNumber] = useState(initialReport.nfNumber);
+  const [notes, setNotes] = useState(initialReport.notes);
+  const [saving, setSaving] = useState(false);
+
+  const computedTotal = Math.max(0, (Number(totalDiarias) || 0) + (Number(totalMetas) || 0));
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSave({
+        ...initialReport,
+        title: title.trim(),
+        competencia: competencia.trim(),
+        totalDiarias: Math.max(0, Number(totalDiarias) || 0),
+        totalMetas: Math.max(0, Number(totalMetas) || 0),
+        totalNotaFiscal: computedTotal,
+        nfStatus,
+        nfNumber: nfNumber.trim(),
+        notes: notes.trim(),
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title="Relatório de fechamento e Nota Fiscal"
+      subtitle={`${initialReport.personName} · ${initialReport.createdAtIso}`}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+            Título do relatório
+          </label>
+          <input
+            type="text"
+            maxLength={120}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className={INPUT_CLASS}
+            required
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Competência</label>
+            <input
+              type="text"
+              maxLength={60}
+              value={competencia}
+              onChange={(e) => setCompetencia(e.target.value)}
+              className={INPUT_CLASS}
+              required
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+              Status da Nota Fiscal
+            </label>
+            <select
+              value={nfStatus}
+              onChange={(e) => setNfStatus(e.target.value as NfStatus)}
+              className={INPUT_CLASS}
+            >
+              <option value="rascunho">Rascunho</option>
+              <option value="aguardando_nf">Aguardando NF</option>
+              <option value="nf_emitida">NF Emitida</option>
+              <option value="paga">Paga</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Diárias (R$)</label>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={totalDiarias}
+              onChange={(e) => setTotalDiarias(Number(e.target.value))}
+              className={`${INPUT_CLASS} font-mono tabular-nums`}
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Metas (R$)</label>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={totalMetas}
+              onChange={(e) => setTotalMetas(Number(e.target.value))}
+              className={`${INPUT_CLASS} font-mono tabular-nums`}
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Total NF</label>
+            <div className="px-3 py-2 text-sm font-mono tabular-nums font-bold text-[#7C224A] bg-[#FAF5F7] border border-[#EFE4EA] rounded-lg">
+              {formatBrl(computedTotal)}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+            Número da Nota Fiscal (opcional)
+          </label>
+          <input
+            type="text"
+            maxLength={40}
+            value={nfNumber}
+            onChange={(e) => setNfNumber(e.target.value)}
+            placeholder="Ex: NFS-e 000482"
+            className={`${INPUT_CLASS} font-mono tabular-nums`}
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+            Observações / Discriminação
+          </label>
+          <textarea
+            rows={2}
+            maxLength={300}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            className={INPUT_CLASS}
+          />
+        </div>
+
+        <div className="pt-3 border-t border-[#EFE4EA] flex items-center justify-between gap-3">
+          {onDelete ? (
+            <button
+              type="button"
+              onClick={async () => {
+                await onDelete(initialReport);
+                onClose();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2] rounded-lg"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Excluir
+            </button>
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-medium text-[#5A3D4B] hover:bg-[#FAF1F5] rounded-lg"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-xs font-medium text-white bg-[#8E2955] hover:bg-[#7C224A] rounded-lg"
+            >
+              {saving ? 'Salvando...' : 'Salvar relatório'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+// 8. NF PREVIEW MODAL (Emerald NF Slip matching Stephanye_Mary_Noronha PDF)
+export function NfPreviewModal({
+  personId,
+  report,
+  brandName,
+  scheduleTitle,
+  people,
+  days,
+  subsectors,
+  shifts,
+  goals,
+  onSaveAsReport,
+  onClose,
+}: {
+  personId: string | 'ALL';
+  report?: ClosingReport;
+  brandName: string;
+  scheduleTitle: string;
+  people: Person[];
+  days: ScheduleDay[];
+  subsectors: Subsector[];
+  shifts: Shift[];
+  goals: Goal[];
+  onSaveAsReport?: (preset: Omit<ClosingReport, 'id'>) => void;
+  onClose: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+
+  const person = personId !== 'ALL' ? people.find((p) => p.id === personId) : undefined;
+  const breakdown = computeWeeklyNfBreakdown({
+    personId,
+    report,
+    brandName,
+    people,
+    days,
+    shifts,
+    goals,
+  });
+
+  const scopedGoals = (
+    personId === 'ALL' ? goals : goals.filter((g) => g.personId === personId)
+  ).filter((g) => g.achieved);
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(breakdown.whatsappMessage);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2500);
+  };
+
+  const handleDownloadPdf = () => {
+    const filename = downloadNfPdf(breakdown);
+    setPdfNotice(`Arquivo ${filename} baixado! Agora você pode encaminhá-lo no WhatsApp.`);
+  };
+
+  const handleForwardPdfToWhatsapp = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+    const testFile = new File([''], breakdown.filename, { type: 'application/pdf' });
+    const canShareFile =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [testFile] });
+
+    if (canShareFile) {
+      e.preventDefault();
+      const mode = await shareNfPdfViaWhatsApp(breakdown);
+      if (mode === 'shared') {
+        setPdfNotice(`PDF ${breakdown.filename} encaminhado para o WhatsApp!`);
+        return;
+      }
+    }
+
+    const filename = downloadNfPdf(breakdown);
+    setPdfNotice(
+      `PDF ${filename} baixado! Anexe o arquivo na conversa do WhatsApp que abriu.`
+    );
+  };
+
+  return (
+    <ModalShell
+      title="Resumo para emissão de NF"
+      subtitle={`${brandName} · ${scheduleTitle} (${subsectors.length} subsetores)`}
+      onClose={onClose}
+    >
+      <div className="space-y-4">
+        {/* Emerald NF Slip matching Stephanye_Mary_Noronha PDF */}
+        <div className="border border-[#D5E6DD] rounded-xl overflow-hidden bg-white shadow-sm">
+          <div className="bg-[#0B7A53] text-white px-5 py-4">
+            <h4 className="text-lg font-bold tracking-tight">Resumo para emissão de NF</h4>
+            <p className="text-xs text-white/90 mt-0.5">Período: {breakdown.periodLabel}</p>
+          </div>
+
+          <div className="p-5 space-y-5">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#5A6B63]">
+                COLABORADORA
+              </p>
+              <p className="text-lg font-bold text-[#142B22] mt-0.5">
+                {breakdown.collaboratorName}
+              </p>
+            </div>
+
+            <div className="overflow-hidden">
+              <table className="w-full border-collapse text-left">
+                <thead>
+                  <tr className="border-b-2 border-[#0B7A53] text-[11px] font-semibold uppercase tracking-wider text-[#4C5E56]">
+                    <th className="py-2 px-3">SEMANA</th>
+                    <th className="py-2 px-3 text-right">VALOR</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E6EFEA]">
+                  {breakdown.displayRows.map((row, idx) => (
+                    <tr
+                      key={`${row.label}-${idx}`}
+                      className={idx % 2 === 0 ? 'bg-[#F4FAF7]' : 'bg-white'}
+                    >
+                      <td className="py-2.5 px-3 text-xs font-medium text-[#142B22]">{row.label}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-xs font-semibold text-[#142B22]">
+                        {formatBrl(row.value)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="bg-[#EAF6F0] border border-[#B7DFCB] rounded-xl px-4 py-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#3B6252]">
+                VALOR TOTAL PARA A NF
+              </p>
+              <p className="font-mono tabular-nums text-2xl font-bold text-[#0F4F38] mt-1">
+                {formatBrl(breakdown.totalNf)}
+              </p>
+            </div>
+
+            <p className="text-[11px] text-[#5A6B63]">
+              Confira os valores. Em caso de dúvida, fale com a gestão antes de emitir a nota.
+            </p>
+          </div>
+        </div>
+
+        {pdfNotice && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-[#EAF6F0] border border-[#B7DFCB] text-xs text-[#0F4F38] font-medium">
+            {pdfNotice}
+          </div>
+        )}
+
+        <div className="pt-2 flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={breakdown.whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={handleForwardPdfToWhatsapp}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0B7A53] hover:bg-[#096343] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              Encaminhar PDF para o Whats
+            </a>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F4F38] bg-[#EAF6F0] border border-[#B7DFCB] hover:border-[#0B7A53] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Baixar PDF
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#5A3D4B] bg-white border border-[#E5D4DD] hover:border-[#8E2955] rounded-lg whitespace-nowrap"
+            >
+              {copied ? (
+                <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copied ? 'Copiado!' : 'Copiar texto'}
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#5A3D4B] bg-white border border-[#E5D4DD] hover:border-[#8E2955] rounded-lg whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Imprimir
+            </button>
+          </div>
+
+          {!report && onSaveAsReport && (
+            <button
+              type="button"
+              onClick={() => {
+                onSaveAsReport({
+                  title: person
+                    ? `Fechamento NF · ${person.fullName}`
+                    : 'Fechamento Consolidado · Escala Atual',
+                  competencia: breakdown.periodLabel,
+                  personId,
+                  personName: person ? person.fullName : `Equipe Completa (${people.length})`,
+                  shiftsCount: breakdown.shiftsCount,
+                  totalHours: breakdown.totalHours,
+                  totalDiarias: breakdown.totalDiarias,
+                  totalMetas: breakdown.totalMetas,
+                  totalNotaFiscal: breakdown.totalNf,
+                  nfStatus: 'aguardando_nf',
+                  nfNumber: '',
+                  notes: `${breakdown.shiftsCount} plantões + ${scopedGoals.length} meta(s) atingida(s).`,
+                  createdAtIso: new Date().toISOString().slice(0, 10),
+                });
+                onClose();
+              }}
+              className="px-4 py-2 text-xs font-medium text-white bg-[#8E2955] hover:bg-[#7C224A] rounded-lg whitespace-nowrap"
+            >
+              Salvar no histórico
+            </button>
+          )}
+        </div>
+      </div>
+    </ModalShell>
+  );
+}
+
+// 9. CHANGE LOG MODAL (Trocas de Função e Desistências)
+export function ChangeLogModal({
+  people,
+  days,
+  subsectors,
+  defaultPersonId,
+  onSave,
+  onClose,
+}: {
+  people: Person[];
+  days: ScheduleDay[];
+  subsectors: Subsector[];
+  defaultPersonId?: string;
+  onSave: (entry: Omit<ChangeLogEntry, 'id' | 'createdAtIso'>) => Promise<void> | void;
+  onClose: () => void;
+}) {
+  const [type, setType] = useState<ChangeLogType>('troca_funcao');
+  const [personId, setPersonId] = useState(defaultPersonId || people[0]?.id || '');
+  const [dayLabel, setDayLabel] = useState(days[0]?.dayLabel || '');
+  const [subsectorName, setSubsectorName] = useState(subsectors[0]?.name || '');
+  const [summary, setSummary] = useState('');
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const selectedPerson = people.find((p) => p.id === personId);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!personId || !selectedPerson) return;
+    setSaving(true);
+    try {
+      const defaultSummary =
+        type === 'desistencia'
+          ? `${selectedPerson.fullName} desistiu do plantão (${dayLabel || 'escala'}${
+              subsectorName ? ` · ${subsectorName}` : ''
+            })`
+          : type === 'troca_funcao'
+            ? `${selectedPerson.fullName} trocou de função para ${subsectorName || 'outro subsetor'} (${dayLabel || 'escala'})`
+            : type === 'substituicao'
+              ? `Substituição registrada para ${selectedPerson.fullName} (${dayLabel || 'escala'})`
+              : `${selectedPerson.fullName} teve alteração de horário (${dayLabel || 'escala'})`;
+
+      await onSave({
+        type,
+        personId: selectedPerson.id,
+        personName: selectedPerson.fullName,
+        dayLabel: dayLabel.trim(),
+        subsectorName: subsectorName.trim(),
+        summary: summary.trim() || defaultSummary,
+        reason: reason.trim(),
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title="Registrar troca ou desistência"
+      subtitle="A movimentação fica visível na Consulta Fácil para toda a equipe."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+              Tipo de movimentação
+            </label>
+            <select
+              value={type}
+              onChange={(e) => setType(e.target.value as ChangeLogType)}
+              className={INPUT_CLASS}
+            >
+              <option value="troca_funcao">Troca de função / subsetor</option>
+              <option value="desistencia">Desistência</option>
+              <option value="substituicao">Substituição</option>
+              <option value="troca_horario">Troca de horário</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Colaboradora</label>
+            <select
+              value={personId}
+              onChange={(e) => setPersonId(e.target.value)}
+              className={INPUT_CLASS}
+              required
+            >
+              {people.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.fullName}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Dia</label>
+            <select
+              value={dayLabel}
+              onChange={(e) => setDayLabel(e.target.value)}
+              className={INPUT_CLASS}
+            >
+              <option value="">Geral / Sem dia específico</option>
+              {days.map((d) => (
+                <option key={d.id} value={d.dayLabel}>
+                  {d.dayLabel} · {d.weekday}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+              Função / Subsetor
+            </label>
+            <select
+              value={subsectorName}
+              onChange={(e) => setSubsectorName(e.target.value)}
+              className={INPUT_CLASS}
+            >
+              <option value="">Selecionar subsetor</option>
+              {subsectors.map((s) => (
+                <option key={s.id} value={s.name}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+            Descrição da alteração (opcional — preenche automaticamente se vazio)
+          </label>
+          <input
+            type="text"
+            maxLength={220}
+            value={summary}
+            onChange={(e) => setSummary(e.target.value)}
+            placeholder="Ex: Passou de Chat Geral para Pós-Venda no dia 26/12"
+            className={INPUT_CLASS}
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-[#5A3D4B] mb-1">
+            Motivo / Observação (opcional)
+          </label>
+          <input
+            type="text"
+            maxLength={200}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Ex: Imprevisto pessoal, ajuste de demanda"
+            className={INPUT_CLASS}
+          />
+        </div>
+
+        <div className="pt-3 border-t border-[#EFE4EA] flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-medium text-[#5A3D4B] hover:bg-[#FAF1F5] rounded-lg"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-4 py-2 text-xs font-medium text-white bg-[#8E2955] hover:bg-[#7C224A] rounded-lg"
+          >
+            {saving ? 'Registrando...' : 'Registrar movimentação'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+

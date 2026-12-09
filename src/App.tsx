@@ -64,6 +64,44 @@ import {
 
 type ActiveTab = 'overview' | 'day' | 'lookup' | 'manage' | 'reports';
 
+const LOCAL_WORKSPACE_KEY = 'clickcannabis_escala_workspace_v1';
+
+function loadInitialWorkspace(): ScheduleWorkspace {
+  const seed = buildSeedWorkspace();
+  if (typeof window === 'undefined') return seed;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_WORKSPACE_KEY);
+    if (!raw) return seed;
+    const parsed = JSON.parse(raw) as Partial<ScheduleWorkspace> | null;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !parsed.meta ||
+      !Array.isArray(parsed.days) ||
+      !Array.isArray(parsed.subsectors) ||
+      !Array.isArray(parsed.people) ||
+      !Array.isArray(parsed.shifts)
+    ) {
+      return seed;
+    }
+    return {
+      meta: {
+        ...seed.meta,
+        ...parsed.meta,
+      },
+      days: parsed.days,
+      subsectors: parsed.subsectors,
+      people: parsed.people,
+      shifts: parsed.shifts,
+      goals: Array.isArray(parsed.goals) ? parsed.goals : seed.goals,
+      reports: Array.isArray(parsed.reports) ? parsed.reports : seed.reports,
+      changelog: Array.isArray(parsed.changelog) ? parsed.changelog : seed.changelog,
+    };
+  } catch {
+    return seed;
+  }
+}
+
 function getInitialConsultaParam(): string | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
@@ -72,15 +110,27 @@ function getInitialConsultaParam(): string | null {
 }
 
 export default function App() {
-  const [workspace, setWorkspace] = useState<ScheduleWorkspace>(() => buildSeedWorkspace());
+  const [workspace, setWorkspace] = useState<ScheduleWorkspace>(() => loadInitialWorkspace());
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     getInitialConsultaParam() ? 'lookup' : 'overview'
   );
   const [manageSection, setManageSection] = useState<'people' | 'subsectors'>('people');
-  const [selectedDayId, setSelectedDayId] = useState<string>('day_2026_12_24');
-  const [lookupPersonId, setLookupPersonId] = useState<string>(
-    () => getInitialConsultaParam() || 'per_natalia'
-  );
+  const [selectedDayId, setSelectedDayId] = useState<string>(() => {
+    const initial = loadInitialWorkspace();
+    const preferred = 'day_2026_12_24';
+    return initial.days.some((d) => d.id === preferred)
+      ? preferred
+      : initial.days[0]?.id || preferred;
+  });
+  const [lookupPersonId, setLookupPersonId] = useState<string>(() => {
+    const param = getInitialConsultaParam();
+    if (param) return param;
+    const initial = loadInitialWorkspace();
+    const preferred = 'per_natalia';
+    return initial.people.some((p) => p.id === preferred)
+      ? preferred
+      : initial.people[0]?.id || preferred;
+  });
   const [searchQuery, setSearchQuery] = useState('');
 
   // Auth & Cloud sync state
@@ -234,6 +284,15 @@ export default function App() {
   }, [syncNotice]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(LOCAL_WORKSPACE_KEY, JSON.stringify(workspace));
+    } catch {
+      // Ignora erros de cota ou modo privado sem interromper a edição
+    }
+  }, [workspace]);
+
+  useEffect(() => {
     void handleSyncEscalaFacil(true);
   }, []);
 
@@ -312,7 +371,15 @@ export default function App() {
       changelog: [entry, ...prev.changelog],
     }));
     if (user) {
-      await saveChangeLogDoc(scheduleIdOverride || workspace.meta.id, entry);
+      try {
+        await saveChangeLogDoc(scheduleIdOverride || workspace.meta.id, entry);
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao sincronizar histórico na nuvem (salvo localmente).'
+        );
+      }
     }
   };
 
@@ -322,24 +389,42 @@ export default function App() {
       changelog: prev.changelog.filter((c) => c.id !== entry.id),
     }));
     if (user) {
-      await deleteChangeLogDoc(workspace.meta.id, entry.id);
-      setSyncNotice('Registro removido');
+      try {
+        await deleteChangeLogDoc(workspace.meta.id, entry.id);
+        setSyncNotice('Registro removido');
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Erro ao remover registro na nuvem.');
+      }
+    } else {
+      setSyncNotice('Registro removido localmente');
     }
   };
 
   // CRUD Handlers
   const handleSaveMeta = async (updates: Partial<ScheduleMeta>) => {
+    setAuthError(null);
     setWorkspace((prev) => ({
       ...prev,
       meta: { ...prev.meta, ...updates },
     }));
     if (user) {
-      await updateScheduleMetaDoc(workspace.meta.id, updates);
-      setSyncNotice('Informações salvas');
+      try {
+        await updateScheduleMetaDoc(workspace.meta.id, updates);
+        setSyncNotice('Informações salvas na nuvem');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao salvar cabeçalho na nuvem (mantido localmente).'
+        );
+      }
+    } else {
+      setSyncNotice('Cabeçalho salvo neste navegador');
     }
   };
 
   const handleSaveShift = async (shift: Shift) => {
+    setAuthError(null);
     const prevShift = workspace.shifts.find((s) => s.id === shift.id);
     const dayMap = new Map(workspace.days.map((d) => [d.id, d]));
     const subMap = new Map(workspace.subsectors.map((s) => [s.id, s]));
@@ -355,8 +440,18 @@ export default function App() {
       };
     });
     if (user) {
-      await saveShiftDoc(workspace.meta.id, shift);
-      setSyncNotice('Plantão salvo na nuvem');
+      try {
+        await saveShiftDoc(workspace.meta.id, shift);
+        setSyncNotice('Plantão salvo na nuvem');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao salvar plantão na nuvem (mantido neste navegador).'
+        );
+      }
+    } else {
+      setSyncNotice('Plantão salvo neste navegador');
     }
 
     if (prevShift) {
@@ -410,6 +505,7 @@ export default function App() {
     shift: Shift,
     options?: { isDropout?: boolean; reason?: string }
   ) => {
+    setAuthError(null);
     const person = workspace.people.find((p) => p.id === shift.personId);
     const day = workspace.days.find((d) => d.id === shift.dayId);
     const sub = workspace.subsectors.find((s) => s.id === shift.subsectorId);
@@ -419,8 +515,18 @@ export default function App() {
       shifts: prev.shifts.filter((s) => s.id !== shift.id),
     }));
     if (user) {
-      await deleteShiftDoc(workspace.meta.id, shift.id);
-      setSyncNotice(options?.isDropout ? 'Desistência registrada' : 'Plantão removido');
+      try {
+        await deleteShiftDoc(workspace.meta.id, shift.id);
+        setSyncNotice(options?.isDropout ? 'Desistência registrada' : 'Plantão removido');
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Erro ao remover plantão na nuvem.');
+      }
+    } else {
+      setSyncNotice(
+        options?.isDropout
+          ? 'Desistência registrada neste navegador'
+          : 'Plantão removido neste navegador'
+      );
     }
 
     if (options?.isDropout && person) {
@@ -450,6 +556,7 @@ export default function App() {
   };
 
   const handleSaveDay = async (day: ScheduleDay) => {
+    setAuthError(null);
     setWorkspace((prev) => {
       const exists = prev.days.some((d) => d.id === day.id);
       return {
@@ -459,8 +566,16 @@ export default function App() {
     });
     setSelectedDayId(day.id);
     if (user) {
-      await saveDayDoc(workspace.meta.id, day);
-      setSyncNotice('Dia salvo na nuvem');
+      try {
+        await saveDayDoc(workspace.meta.id, day);
+        setSyncNotice('Dia salvo na nuvem');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error ? err.message : 'Erro ao salvar dia na nuvem (mantido localmente).'
+        );
+      }
+    } else {
+      setSyncNotice('Dia salvo neste navegador');
     }
   };
 
@@ -473,24 +588,32 @@ export default function App() {
           ? `Isso também removerá ${affectedShifts.length} plantão(ões) alocado(s) neste dia.`
           : 'Este dia será removido da escala.',
       onConfirm: async () => {
+        setAuthError(null);
         setWorkspace((prev) => ({
           ...prev,
           days: prev.days.filter((d) => d.id !== day.id),
           shifts: prev.shifts.filter((s) => s.dayId !== day.id),
         }));
         if (user) {
-          await deleteDayAndShifts(
-            workspace.meta.id,
-            day.id,
-            affectedShifts.map((s) => s.id)
-          );
-          setSyncNotice('Dia removido');
+          try {
+            await deleteDayAndShifts(
+              workspace.meta.id,
+              day.id,
+              affectedShifts.map((s) => s.id)
+            );
+            setSyncNotice('Dia removido');
+          } catch (err) {
+            setAuthError(err instanceof Error ? err.message : 'Erro ao remover dia na nuvem.');
+          }
+        } else {
+          setSyncNotice('Dia removido neste navegador');
         }
       },
     });
   };
 
   const handleSavePerson = async (person: Person) => {
+    setAuthError(null);
     const prevPerson = workspace.people.find((p) => p.id === person.id);
     setWorkspace((prev) => {
       const exists = prev.people.some((p) => p.id === person.id);
@@ -502,8 +625,18 @@ export default function App() {
       };
     });
     if (user) {
-      await savePersonDoc(workspace.meta.id, person);
-      setSyncNotice('Colaboradora salva');
+      try {
+        await savePersonDoc(workspace.meta.id, person);
+        setSyncNotice('Colaboradora salva na nuvem');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao salvar colaboradora na nuvem (mantida localmente).'
+        );
+      }
+    } else {
+      setSyncNotice('Colaboradora salva neste navegador');
     }
 
     if (prevPerson) {
@@ -542,6 +675,7 @@ export default function App() {
           ? `Esta colaboradora possui ${affectedShifts.length} plantão(ões) e ${affectedGoals.length} meta(s) que também serão removidos.`
           : 'A colaboradora será removida da lista.',
       onConfirm: async () => {
+        setAuthError(null);
         setWorkspace((prev) => ({
           ...prev,
           people: prev.people.filter((p) => p.id !== person.id),
@@ -549,13 +683,21 @@ export default function App() {
           goals: prev.goals.filter((g) => g.personId !== person.id),
         }));
         if (user) {
-          await deletePersonAndShifts(
-            workspace.meta.id,
-            person.id,
-            affectedShifts.map((s) => s.id),
-            affectedGoals.map((g) => g.id)
-          );
-          setSyncNotice('Colaboradora removida');
+          try {
+            await deletePersonAndShifts(
+              workspace.meta.id,
+              person.id,
+              affectedShifts.map((s) => s.id),
+              affectedGoals.map((g) => g.id)
+            );
+            setSyncNotice('Colaboradora removida');
+          } catch (err) {
+            setAuthError(
+              err instanceof Error ? err.message : 'Erro ao remover colaboradora na nuvem.'
+            );
+          }
+        } else {
+          setSyncNotice('Colaboradora removida neste navegador');
         }
         await recordChangeLog({
           type: 'desistencia',
@@ -571,6 +713,7 @@ export default function App() {
   };
 
   const handleSaveSubsector = async (sub: Subsector) => {
+    setAuthError(null);
     setWorkspace((prev) => {
       const exists = prev.subsectors.some((s) => s.id === sub.id);
       return {
@@ -581,8 +724,18 @@ export default function App() {
       };
     });
     if (user) {
-      await saveSubsectorDoc(workspace.meta.id, sub);
-      setSyncNotice('Subsetor salvo');
+      try {
+        await saveSubsectorDoc(workspace.meta.id, sub);
+        setSyncNotice('Subsetor salvo na nuvem');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao salvar subsetor na nuvem (mantido localmente).'
+        );
+      }
+    } else {
+      setSyncNotice('Subsetor salvo neste navegador');
     }
   };
 
@@ -595,24 +748,34 @@ export default function App() {
           ? `Existem ${affectedShifts.length} plantão(ões) vinculados a este subsetor que também serão removidos.`
           : 'O subsetor será removido da escala.',
       onConfirm: async () => {
+        setAuthError(null);
         setWorkspace((prev) => ({
           ...prev,
           subsectors: prev.subsectors.filter((s) => s.id !== sub.id),
           shifts: prev.shifts.filter((s) => s.subsectorId !== sub.id),
         }));
         if (user) {
-          await deleteSubsectorAndShifts(
-            workspace.meta.id,
-            sub.id,
-            affectedShifts.map((s) => s.id)
-          );
-          setSyncNotice('Subsetor removido');
+          try {
+            await deleteSubsectorAndShifts(
+              workspace.meta.id,
+              sub.id,
+              affectedShifts.map((s) => s.id)
+            );
+            setSyncNotice('Subsetor removido');
+          } catch (err) {
+            setAuthError(
+              err instanceof Error ? err.message : 'Erro ao remover subsetor na nuvem.'
+            );
+          }
+        } else {
+          setSyncNotice('Subsetor removido neste navegador');
         }
       },
     });
   };
 
   const handleSaveGoal = async (goal: Goal) => {
+    setAuthError(null);
     setWorkspace((prev) => {
       const exists = prev.goals.some((g) => g.id === goal.id);
       return {
@@ -623,8 +786,16 @@ export default function App() {
       };
     });
     if (user) {
-      await saveGoalDoc(workspace.meta.id, goal);
-      setSyncNotice('Meta salva');
+      try {
+        await saveGoalDoc(workspace.meta.id, goal);
+        setSyncNotice('Meta salva na nuvem');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error ? err.message : 'Erro ao salvar meta na nuvem (mantida localmente).'
+        );
+      }
+    } else {
+      setSyncNotice('Meta salva neste navegador');
     }
   };
 
@@ -634,17 +805,25 @@ export default function App() {
   };
 
   const handleDeleteGoal = async (goal: Goal) => {
+    setAuthError(null);
     setWorkspace((prev) => ({
       ...prev,
       goals: prev.goals.filter((g) => g.id !== goal.id),
     }));
     if (user) {
-      await deleteGoalDoc(workspace.meta.id, goal.id);
-      setSyncNotice('Meta removida');
+      try {
+        await deleteGoalDoc(workspace.meta.id, goal.id);
+        setSyncNotice('Meta removida');
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Erro ao remover meta na nuvem.');
+      }
+    } else {
+      setSyncNotice('Meta removida neste navegador');
     }
   };
 
   const handleSaveSnapshotReport = async (preset: Omit<ClosingReport, 'id'>) => {
+    setAuthError(null);
     const report: ClosingReport = {
       ...preset,
       id: createSafeId('rep'),
@@ -654,32 +833,58 @@ export default function App() {
       reports: [report, ...prev.reports],
     }));
     if (user) {
-      await saveReportDoc(workspace.meta.id, report);
-      setSyncNotice('Fechamento salvo no histórico');
+      try {
+        await saveReportDoc(workspace.meta.id, report);
+        setSyncNotice('Fechamento salvo no histórico na nuvem');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao salvar fechamento na nuvem (mantido localmente).'
+        );
+      }
     } else {
       setSyncNotice('Fechamento salvo no histórico local');
     }
   };
 
   const handleSaveReport = async (report: ClosingReport) => {
+    setAuthError(null);
     setWorkspace((prev) => ({
       ...prev,
       reports: prev.reports.map((r) => (r.id === report.id ? report : r)),
     }));
     if (user) {
-      await saveReportDoc(workspace.meta.id, report);
-      setSyncNotice('Relatório atualizado');
+      try {
+        await saveReportDoc(workspace.meta.id, report);
+        setSyncNotice('Relatório atualizado na nuvem');
+      } catch (err) {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Erro ao atualizar relatório na nuvem (mantido localmente).'
+        );
+      }
+    } else {
+      setSyncNotice('Relatório salvo neste navegador');
     }
   };
 
   const handleDeleteReport = async (report: ClosingReport) => {
+    setAuthError(null);
     setWorkspace((prev) => ({
       ...prev,
       reports: prev.reports.filter((r) => r.id !== report.id),
     }));
     if (user) {
-      await deleteReportDoc(workspace.meta.id, report.id);
-      setSyncNotice('Relatório removido');
+      try {
+        await deleteReportDoc(workspace.meta.id, report.id);
+        setSyncNotice('Relatório removido');
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Erro ao remover relatório na nuvem.');
+      }
+    } else {
+      setSyncNotice('Relatório removido neste navegador');
     }
   };
 
@@ -1145,8 +1350,8 @@ export default function App() {
         </span>
         <span>
           {user
-            ? 'Alterações sincronizadas automaticamente no banco de dados'
-            : 'Entre com Google para salvar alterações na nuvem'}
+            ? 'Alterações sincronizadas automaticamente na nuvem e neste navegador'
+            : 'Salvo automaticamente neste navegador · Entre com Google para sincronizar na nuvem'}
         </span>
       </footer>
 

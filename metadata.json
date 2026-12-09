@@ -1,0 +1,6 @@
+{
+  "name": "ClickCannabis · Escala de Fim de Ano",
+  "description": "Gestão interativa de escala de plantões, colaboradoras, subsetores, dias e horários para a ClickCannabis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

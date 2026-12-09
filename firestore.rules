@@ -1,0 +1,231 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidTimeHHMM(val) {
+      return val is string && val.size() == 5 && val.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function isValidOptionalTimeHHMM(val) {
+      return val is string && (val.size() == 0 || (val.size() == 5 && val.matches('^\\d{2}:\\d{2}$')));
+    }
+
+    function isValidHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isScheduleOwner(scheduleId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/schedules/$(scheduleId)) &&
+        get(/databases/$(database)/documents/schedules/$(scheduleId)).data.ownerId == request.auth.uid;
+    }
+
+    // Validation Blueprints
+    function isValidSchedule(data) {
+      return data.keys().hasAll(['title', 'brandName', 'defaultShiftValue', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'subtitle', 'brandName', 'defaultShiftValue', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        (!data.keys().hasAny(['subtitle']) || (data.subtitle is string && data.subtitle.size() <= 160)) &&
+        data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 80 &&
+        data.defaultShiftValue is number && data.defaultShiftValue >= 0 && data.defaultShiftValue <= 100000 &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScheduleDay(data) {
+      return data.keys().hasAll(['dateIso', 'dayLabel', 'weekday', 'openTime', 'closeTime', 'order']) &&
+        data.keys().hasOnly(['dateIso', 'dayLabel', 'weekday', 'holidayTag', 'openTime', 'closeTime', 'notes', 'order']) &&
+        data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.dayLabel is string && data.dayLabel.size() >= 1 && data.dayLabel.size() <= 20 &&
+        data.weekday is string && data.weekday.size() >= 1 && data.weekday.size() <= 30 &&
+        (!data.keys().hasAny(['holidayTag']) || (data.holidayTag is string && data.holidayTag.size() <= 40)) &&
+        isValidTimeHHMM(data.openTime) &&
+        isValidTimeHHMM(data.closeTime) &&
+        (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 200)) &&
+        data.order is number && data.order >= 0 && data.order <= 10000;
+    }
+
+    function isValidSubsector(data) {
+      return data.keys().hasAll(['name', 'color', 'shiftPolicy', 'order']) &&
+        data.keys().hasOnly(['name', 'color', 'shiftPolicy', 'description', 'order']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        isValidHexColor(data.color) &&
+        data.shiftPolicy in ['all_day', 'morning_only', 'custom'] &&
+        (!data.keys().hasAny(['description']) || (data.description is string && data.description.size() <= 200)) &&
+        data.order is number && data.order >= 0 && data.order <= 10000;
+    }
+
+    function isValidPerson(data) {
+      return data.keys().hasAll(['fullName', 'shortName', 'avatarColor', 'active']) &&
+        data.keys().hasOnly(['fullName', 'shortName', 'role', 'avatarColor', 'active']) &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+        data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 40 &&
+        (!data.keys().hasAny(['role']) || (data.role is string && data.role.size() <= 80)) &&
+        isValidHexColor(data.avatarColor) &&
+        data.active is bool;
+    }
+
+    function isValidShift(data) {
+      return data.keys().hasAll([
+          'dayId', 'subsectorId', 'personId', 'startTime', 'endTime',
+          'breakMinutes', 'isPaidBreak', 'shiftValue', 'isSplitShift', 'splitDirection'
+        ]) &&
+        data.keys().hasOnly([
+          'dayId', 'subsectorId', 'personId', 'startTime', 'endTime',
+          'breakStart', 'breakEnd', 'breakMinutes', 'isPaidBreak',
+          'shiftValue', 'isSplitShift', 'splitNote', 'splitDirection'
+        ]) &&
+        isValidId(data.dayId) &&
+        isValidId(data.subsectorId) &&
+        isValidId(data.personId) &&
+        isValidTimeHHMM(data.startTime) &&
+        isValidTimeHHMM(data.endTime) &&
+        (!data.keys().hasAny(['breakStart']) || isValidOptionalTimeHHMM(data.breakStart)) &&
+        (!data.keys().hasAny(['breakEnd']) || isValidOptionalTimeHHMM(data.breakEnd)) &&
+        data.breakMinutes is number && data.breakMinutes >= 0 && data.breakMinutes <= 480 &&
+        data.isPaidBreak is bool &&
+        data.shiftValue is number && data.shiftValue >= 0 && data.shiftValue <= 100000 &&
+        data.isSplitShift is bool &&
+        (!data.keys().hasAny(['splitNote']) || (data.splitNote is string && data.splitNote.size() <= 120)) &&
+        data.splitDirection in ['none', 'before', 'after'];
+    }
+
+    match /schedules/{scheduleId} {
+      allow get: if isSignedIn() && isValidId(scheduleId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(scheduleId) &&
+        isValidSchedule(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(scheduleId) &&
+        isValidSchedule(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'brandName', 'defaultShiftValue', 'updatedAt']);
+      allow delete: if isVerifiedUser() &&
+        isValidId(scheduleId) &&
+        existing().ownerId == request.auth.uid;
+
+      match /days/{dayId} {
+        allow get: if isSignedIn() && isValidId(scheduleId) && isValidId(dayId) && isScheduleOwner(scheduleId);
+        allow list: if isSignedIn() && isValidId(scheduleId) && isScheduleOwner(scheduleId);
+        allow create: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(dayId) &&
+          isValidScheduleDay(incoming()) &&
+          isScheduleOwner(scheduleId);
+        allow update: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(dayId) &&
+          isValidScheduleDay(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['dateIso', 'dayLabel', 'weekday', 'holidayTag', 'openTime', 'closeTime', 'notes', 'order']) &&
+          isScheduleOwner(scheduleId);
+        allow delete: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(dayId) &&
+          isScheduleOwner(scheduleId);
+      }
+
+      match /subsectors/{subsectorId} {
+        allow get: if isSignedIn() && isValidId(scheduleId) && isValidId(subsectorId) && isScheduleOwner(scheduleId);
+        allow list: if isSignedIn() && isValidId(scheduleId) && isScheduleOwner(scheduleId);
+        allow create: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(subsectorId) &&
+          isValidSubsector(incoming()) &&
+          isScheduleOwner(scheduleId);
+        allow update: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(subsectorId) &&
+          isValidSubsector(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'shiftPolicy', 'description', 'order']) &&
+          isScheduleOwner(scheduleId);
+        allow delete: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(subsectorId) &&
+          isScheduleOwner(scheduleId);
+      }
+
+      match /people/{personId} {
+        allow get: if isSignedIn() && isValidId(scheduleId) && isValidId(personId) && isScheduleOwner(scheduleId);
+        allow list: if isSignedIn() && isValidId(scheduleId) && isScheduleOwner(scheduleId);
+        allow create: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(personId) &&
+          isValidPerson(incoming()) &&
+          isScheduleOwner(scheduleId);
+        allow update: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(personId) &&
+          isValidPerson(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'shortName', 'role', 'avatarColor', 'active']) &&
+          isScheduleOwner(scheduleId);
+        allow delete: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(personId) &&
+          isScheduleOwner(scheduleId);
+      }
+
+      match /shifts/{shiftId} {
+        allow get: if isSignedIn() && isValidId(scheduleId) && isValidId(shiftId) && isScheduleOwner(scheduleId);
+        allow list: if isSignedIn() && isValidId(scheduleId) && isScheduleOwner(scheduleId);
+        allow create: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(shiftId) &&
+          isValidShift(incoming()) &&
+          isScheduleOwner(scheduleId) &&
+          existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/days/$(incoming().dayId)) &&
+          existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/subsectors/$(incoming().subsectorId)) &&
+          existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/people/$(incoming().personId));
+        allow update: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(shiftId) &&
+          isValidShift(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'dayId', 'subsectorId', 'personId', 'startTime', 'endTime',
+            'breakStart', 'breakEnd', 'breakMinutes', 'isPaidBreak',
+            'shiftValue', 'isSplitShift', 'splitNote', 'splitDirection'
+          ]) &&
+          isScheduleOwner(scheduleId) &&
+          existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/days/$(incoming().dayId)) &&
+          existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/subsectors/$(incoming().subsectorId)) &&
+          existsAfter(/databases/$(database)/documents/schedules/$(scheduleId)/people/$(incoming().personId));
+        allow delete: if isVerifiedUser() &&
+          isValidId(scheduleId) &&
+          isValidId(shiftId) &&
+          isScheduleOwner(scheduleId);
+      }
+    }
+  }
+}

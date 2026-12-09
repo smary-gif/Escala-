@@ -1,0 +1,320 @@
+{
+  "entities": {
+    "Schedule": {
+      "title": "Schedule",
+      "description": "Top-level holiday or period work schedule workspace.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Schedule display title"
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Date range and policy summary"
+        },
+        "brandName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Organization or team name"
+        },
+        "defaultShiftValue": {
+          "type": "number",
+          "description": "Default full-shift payout in BRL"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the schedule owner"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "title",
+        "brandName",
+        "defaultShiftValue",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScheduleDay": {
+      "title": "ScheduleDay",
+      "description": "A single calendar day included in the schedule with operating hours.",
+      "type": "object",
+      "properties": {
+        "dateIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "ISO date YYYY-MM-DD"
+        },
+        "dayLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "description": "Short day/month label e.g. 24/12"
+        },
+        "weekday": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "description": "Day of week in Portuguese"
+        },
+        "holidayTag": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Optional holiday label e.g. Natal or Ano Novo"
+        },
+        "openTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$",
+          "description": "Opening hour HH:MM"
+        },
+        "closeTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$",
+          "description": "Closing hour HH:MM"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Optional day notes"
+        },
+        "order": {
+          "type": "number",
+          "description": "Sort index"
+        }
+      },
+      "required": [
+        "dateIso",
+        "dayLabel",
+        "weekday",
+        "openTime",
+        "closeTime",
+        "order"
+      ]
+    },
+    "Subsector": {
+      "title": "Subsector",
+      "description": "Operational subsector covered across schedule days.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Subsector display name"
+        },
+        "color": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Hex color marker"
+        },
+        "shiftPolicy": {
+          "type": "string",
+          "enum": ["all_day", "morning_only", "custom"],
+          "description": "Operating window policy"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Operational notes for the subsector"
+        },
+        "order": {
+          "type": "number",
+          "description": "Display sort index"
+        }
+      },
+      "required": [
+        "name",
+        "color",
+        "shiftPolicy",
+        "order"
+      ]
+    },
+    "Person": {
+      "title": "Person",
+      "description": "Team collaborator eligible for shifts.",
+      "type": "object",
+      "properties": {
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Collaborator full name"
+        },
+        "shortName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Short display name for matrix cells"
+        },
+        "role": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Role or default subsector note"
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Avatar badge background hex"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether collaborator is active"
+        }
+      },
+      "required": [
+        "fullName",
+        "shortName",
+        "avatarColor",
+        "active"
+      ]
+    },
+    "Shift": {
+      "title": "Shift",
+      "description": "Individual shift assignment for a day, subsector, and person.",
+      "type": "object",
+      "properties": {
+        "dayId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reference to ScheduleDay ID"
+        },
+        "subsectorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reference to Subsector ID"
+        },
+        "personId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reference to Person ID"
+        },
+        "startTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$",
+          "description": "Shift start HH:MM"
+        },
+        "endTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^\\d{2}:\\d{2}$",
+          "description": "Shift end HH:MM"
+        },
+        "breakStart": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 5,
+          "description": "Break start HH:MM or empty"
+        },
+        "breakEnd": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 5,
+          "description": "Break end HH:MM or empty"
+        },
+        "breakMinutes": {
+          "type": "number",
+          "description": "Break duration in minutes"
+        },
+        "isPaidBreak": {
+          "type": "boolean",
+          "description": "Whether break is paid"
+        },
+        "shiftValue": {
+          "type": "number",
+          "description": "Shift payout value in BRL"
+        },
+        "isSplitShift": {
+          "type": "boolean",
+          "description": "Whether shift is split across two subsectors"
+        },
+        "splitNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Note describing previous/next subsector"
+        },
+        "splitDirection": {
+          "type": "string",
+          "enum": ["none", "before", "after"],
+          "description": "Whether split note refers to Antes or Depois"
+        }
+      },
+      "required": [
+        "dayId",
+        "subsectorId",
+        "personId",
+        "startTime",
+        "endTime",
+        "breakMinutes",
+        "isPaidBreak",
+        "shiftValue",
+        "isSplitShift",
+        "splitDirection"
+      ]
+    }
+  },
+  "firestore": {
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/Schedule" },
+      "description": "Owned schedule workspaces."
+    },
+    "/schedules/{scheduleId}/days/{dayId}": {
+      "schema": { "$ref": "#/entities/ScheduleDay" },
+      "description": "Calendar days belonging to a schedule."
+    },
+    "/schedules/{scheduleId}/subsectors/{subsectorId}": {
+      "schema": { "$ref": "#/entities/Subsector" },
+      "description": "Subsectors belonging to a schedule."
+    },
+    "/schedules/{scheduleId}/people/{personId}": {
+      "schema": { "$ref": "#/entities/Person" },
+      "description": "Collaborators belonging to a schedule."
+    },
+    "/schedules/{scheduleId}/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/Shift" },
+      "description": "Shift assignments linking day, subsector, and collaborator."
+    }
+  }
+}

@@ -161,6 +161,45 @@ export function formatHoursLabel(hours: number): string {
   return Number.isInteger(hours) ? `${hours}h` : `${hours.toFixed(1).replace('.', ',')}h`;
 }
 
+export function computeShiftMinutes(startTime: string, endTime: string): number {
+  const start = parseTimeToMinutes(startTime);
+  let end = parseTimeToMinutes(endTime);
+  if (end <= start) end += 24 * 60;
+  return end - start;
+}
+
+export function computeBreakMinutes(breakStart: string, breakEnd: string): number {
+  if (!breakStart || !breakEnd) return 0;
+  const start = parseTimeToMinutes(breakStart);
+  let end = parseTimeToMinutes(breakEnd);
+  if (end <= start) end += 24 * 60;
+  return end - start;
+}
+
+export function computeRecommendedBreakMinutes(startTime: string, endTime: string): number {
+  const totalMinutes = computeShiftMinutes(startTime, endTime);
+  if (totalMinutes > 480) return 60; // Acima de 8h (ex.: 10h): 60 min (1h)
+  if (totalMinutes > 360) return 30; // Acima de 6h até 8h (ex.: 6h30 em 24/12): 30 min
+  if (totalMinutes > 240) return 15; // Entre 4h e 6h (ex.: 5h30 em 31/12): 15 min
+  return 0; // Até 4h: sem pausa obrigatória
+}
+
+export function formatMinutesAsDuration(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h === 0) return `${m} min`;
+  if (m === 0) return `${h}h`;
+  return `${h}h${String(m).padStart(2, '0')}`;
+}
+
+export function formatBreakRuleLabel(shiftMinutes: number): string {
+  if (shiftMinutes > 480) return 'Pausa de 60 min (jornada acima de 8h)';
+  if (shiftMinutes > 360) return 'Pausa de 30 min (jornada de 6h a 8h · 6h líquido)';
+  if (shiftMinutes > 240) return 'Pausa de 15 min (jornada de 4h a 6h)';
+  return 'Sem pausa obrigatória (jornada até 4h)';
+}
+
 export function formatBrl(value: number): string {
   return value.toLocaleString('pt-BR', {
     style: 'currency',

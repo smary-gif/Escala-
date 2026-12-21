@@ -1,9 +1,11 @@
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Download, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
-  computeShiftHours,
+  computeBreakMinutes,
+  computeRecommendedBreakMinutes,
+  computeShiftMinutes,
   formatBrl,
   formatDayShortHeader,
-  formatHoursLabel,
+  formatMinutesAsDuration,
   formatWeekdayShort,
   getInitials,
   type Person,
@@ -26,6 +28,7 @@ interface DayDetailViewProps {
   onAddShift: (dayId: string, subsectorId: string) => void;
   onDeleteShift: (shift: Shift) => void;
   onAddSubsector: () => void;
+  onDownloadDayPdf?: (day: ScheduleDay) => void;
 }
 
 export function DayDetailView({
@@ -42,6 +45,7 @@ export function DayDetailView({
   onAddShift,
   onDeleteShift,
   onAddSubsector,
+  onDownloadDayPdf,
 }: DayDetailViewProps) {
   const activeDay = days.find((d) => d.id === selectedDayId) ?? days[0];
   const personMap = new Map(people.map((p) => [p.id, p]));
@@ -69,6 +73,23 @@ export function DayDetailView({
   const uniqueCollaborators = new Set(dayShifts.map((s) => s.personId)).size;
   const dayTotalPayout = dayShifts.reduce((acc, s) => acc + s.shiftValue, 0);
   const { dayNum, monthAbbr } = formatDayShortHeader(activeDay.dateIso);
+
+  const morningPersonIds = new Set([
+    'per_ana',
+    'per_steh',
+    'per_simone',
+    'per_greicy',
+    'per_michele',
+    'per_andreia',
+    'per_carla',
+    'per_jamily',
+  ]);
+  const morningCount = new Set(
+    dayShifts
+      .filter((s) => morningPersonIds.has(s.personId) || s.startTime < '12:00')
+      .map((s) => s.personId)
+  ).size;
+  const afternoonCount = Math.max(0, uniqueCollaborators - morningCount);
 
   return (
     <section aria-label="Escala detalhada por dia" className="space-y-6">
@@ -134,22 +155,34 @@ export function DayDetailView({
             <p className="text-xs sm:text-sm text-white/90 mt-1 tabular-nums">
               Funcionamento das {activeDay.openTime} às {activeDay.closeTime} ·{' '}
               <span className="font-semibold">
-                Total de {uniqueCollaborators} {uniqueCollaborators === 1 ? 'menina' : 'meninas'} no dia
+                {uniqueCollaborators} {uniqueCollaborators === 1 ? 'menina' : 'meninas'}
               </span>{' '}
-              · {formatBrl(dayTotalPayout)} total
+              (Manhã: {morningCount} · Tarde: {afternoonCount}) · {formatBrl(dayTotalPayout)}
               {activeDay.notes ? ` · ${activeDay.notes}` : ''}
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onEditDay(activeDay)}
-          className="no-print inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white/15 hover:bg-white/25 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          <Pencil className="w-3.5 h-3.5" />
-          Editar dia e horário
-        </button>
+        <div className="no-print flex flex-wrap items-center gap-2 shrink-0">
+          {onDownloadDayPdf && (
+            <button
+              type="button"
+              onClick={() => onDownloadDayPdf(activeDay)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white text-[#7C224A] hover:bg-[#FAF1F5] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Baixar PDF do dia
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onEditDay(activeDay)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white/15 hover:bg-white/25 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            Editar dia e horário
+          </button>
+        </div>
       </div>
 
       {/* Subsector Sections */}
@@ -231,7 +264,19 @@ export function DayDetailView({
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                     {subShifts.map((shift) => {
                       const person = personMap.get(shift.personId);
-                      const hours = computeShiftHours(shift.startTime, shift.endTime);
+                      const totalMinutes = computeShiftMinutes(shift.startTime, shift.endTime);
+                      const actualBreakMin =
+                        shift.breakStart && shift.breakEnd
+                          ? computeBreakMinutes(shift.breakStart, shift.breakEnd)
+                          : shift.breakMinutes || 0;
+                      const recommendedBreakMin = computeRecommendedBreakMinutes(
+                        shift.startTime,
+                        shift.endTime
+                      );
+                      const effectiveBreakMin =
+                        actualBreakMin > 0 ? actualBreakMin : recommendedBreakMin;
+                      const isMorning =
+                        morningPersonIds.has(shift.personId) || shift.startTime < '12:00';
 
                       return (
                         <article
@@ -251,11 +296,16 @@ export function DayDetailView({
                                   <h4 className="text-sm font-semibold text-[#1F151A] truncate">
                                     {person?.fullName ?? 'Colaboradora removida'}
                                   </h4>
-                                  {shift.isSplitShift && (
-                                    <p className="text-[11px] font-semibold text-[#9A6B13]">
-                                      Turno dividido
-                                    </p>
-                                  )}
+                                  <p className="text-[11px] font-medium text-[#6B5460]">
+                                    <span className={isMorning ? 'text-[#7C224A] font-semibold' : 'text-[#4C3A70] font-semibold'}>
+                                      {isMorning ? 'Manhã' : 'Tarde'}
+                                    </span>
+                                    {shift.isSplitShift && (
+                                      <span className="ml-1.5 text-[#9A6B13] font-semibold">
+                                        · Turno dividido
+                                      </span>
+                                    )}
+                                  </p>
                                 </div>
                               </div>
 
@@ -284,19 +334,27 @@ export function DayDetailView({
                                 {shift.startTime} – {shift.endTime}
                               </span>
                               <span className="font-mono tabular-nums text-xs text-[#6B5460]">
-                                {formatHoursLabel(hours)}
+                                {formatMinutesAsDuration(totalMinutes)}
                               </span>
                             </div>
 
                             <div className="mt-2.5 space-y-1 text-xs text-[#6B5460]">
-                              {shift.breakStart && shift.breakEnd && (
-                                <div className="flex items-center justify-between gap-2">
-                                  <span>Pausa</span>
-                                  <span className="font-mono tabular-nums text-[#3A2831]">
-                                    {shift.breakStart} às {shift.breakEnd} · {shift.breakMinutes} min
-                                  </span>
-                                </div>
-                              )}
+                              <div className="flex items-center justify-between gap-2">
+                                <span>Pausa</span>
+                                <span className="font-mono tabular-nums text-[#0B7A53] font-medium">
+                                  {shift.breakStart && shift.breakEnd
+                                    ? `${shift.breakStart} às ${shift.breakEnd} · ${actualBreakMin} min`
+                                    : recommendedBreakMin > 0
+                                      ? `Recomendada: ${recommendedBreakMin} min`
+                                      : 'Sem pausa obrigatória'}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span>Tempo líquido</span>
+                                <span className="font-mono tabular-nums text-[#3A2831]">
+                                  {formatMinutesAsDuration(totalMinutes - effectiveBreakMin)}
+                                </span>
+                              </div>
                               {shift.isSplitShift && shift.splitNote && (
                                 <div className="flex items-center justify-between gap-2">
                                   <span>

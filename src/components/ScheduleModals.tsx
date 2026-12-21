@@ -17,10 +17,14 @@ import {
 } from '../lib/nfPdf';
 import {
   AVATAR_COLOR_PRESETS,
-  computeShiftHours,
+  computeBreakMinutes,
+  computeRecommendedBreakMinutes,
+  computeShiftMinutes,
   createSafeId,
+  formatBreakRuleLabel,
   formatBrl,
-  formatHoursLabel,
+  formatMinutesAsDuration,
+  parseTimeToMinutes,
   SUBSECTOR_COLOR_PRESETS,
   type ChangeLogEntry,
   type ChangeLogType,
@@ -147,7 +151,30 @@ export function ShiftModal({
     (s) => s.dayId === dayId && s.personId === personId && s.id !== initialShift?.id
   );
 
-  const hours = computeShiftHours(startTime, endTime);
+  const totalMinutes = computeShiftMinutes(startTime, endTime);
+  const recommendedBreakMinutes = computeRecommendedBreakMinutes(startTime, endTime);
+
+  const formatMinutesToClock = (mins: number) => {
+    const normalized = ((Math.round(mins) % 1440) + 1440) % 1440;
+    const h = Math.floor(normalized / 60);
+    const m = normalized % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  };
+
+  const applyRecommendedBreak = () => {
+    if (recommendedBreakMinutes <= 0) {
+      setHasBreak(false);
+      setBreakMinutes(0);
+      return;
+    }
+    const startMin = parseTimeToMinutes(startTime);
+    const midMin = startMin + Math.floor((totalMinutes - recommendedBreakMinutes) / 2);
+    const roundedStart = Math.round(midMin / 15) * 15;
+    setHasBreak(true);
+    setBreakStart(formatMinutesToClock(roundedStart));
+    setBreakEnd(formatMinutesToClock(roundedStart + recommendedBreakMinutes));
+    setBreakMinutes(recommendedBreakMinutes);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -277,12 +304,25 @@ export function ShiftModal({
           <div>
             <label className="block text-xs font-medium text-[#5A3D4B] mb-1">Duração</label>
             <div className="px-3 py-2 text-sm font-mono tabular-nums font-semibold text-[#7C224A] bg-[#FAF5F7] border border-[#EFE4EA] rounded-lg">
-              {formatHoursLabel(hours)}
+              {formatMinutesAsDuration(totalMinutes)}
             </div>
           </div>
         </div>
 
         <div className="p-3.5 rounded-xl border border-[#EFE4EA] bg-[#FCF8FA] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[#0B7A53] font-medium">
+              {formatBreakRuleLabel(totalMinutes)}
+            </span>
+            <button
+              type="button"
+              onClick={applyRecommendedBreak}
+              className="text-xs font-semibold text-[#8E2955] hover:underline whitespace-nowrap"
+            >
+              Aplicar {recommendedBreakMinutes > 0 ? `${recommendedBreakMinutes} min` : 'sem pausa'}
+            </button>
+          </div>
+
           <div className="flex items-center justify-between">
             <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1F151A] cursor-pointer">
               <input
@@ -307,37 +347,54 @@ export function ShiftModal({
           </div>
 
           {hasBreak && (
-            <div className="grid grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[11px] text-[#6B5460] mb-1">Início pausa</label>
-                <input
-                  type="time"
-                  value={breakStart}
-                  onChange={(e) => setBreakStart(e.target.value)}
-                  className={`${INPUT_CLASS} font-mono tabular-nums text-xs`}
-                />
+            <>
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] text-[#6B5460] mb-1">Início pausa</label>
+                  <input
+                    type="time"
+                    value={breakStart}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setBreakStart(nextStart);
+                      if (nextStart && breakEnd) {
+                        setBreakMinutes(computeBreakMinutes(nextStart, breakEnd));
+                      }
+                    }}
+                    className={`${INPUT_CLASS} font-mono tabular-nums text-xs`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[#6B5460] mb-1">Fim pausa</label>
+                  <input
+                    type="time"
+                    value={breakEnd}
+                    onChange={(e) => {
+                      const nextEnd = e.target.value;
+                      setBreakEnd(nextEnd);
+                      if (breakStart && nextEnd) {
+                        setBreakMinutes(computeBreakMinutes(breakStart, nextEnd));
+                      }
+                    }}
+                    className={`${INPUT_CLASS} font-mono tabular-nums text-xs`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[#6B5460] mb-1">Minutos</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={240}
+                    value={breakMinutes}
+                    onChange={(e) => setBreakMinutes(Number(e.target.value))}
+                    className={`${INPUT_CLASS} font-mono tabular-nums text-xs`}
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-[11px] text-[#6B5460] mb-1">Fim pausa</label>
-                <input
-                  type="time"
-                  value={breakEnd}
-                  onChange={(e) => setBreakEnd(e.target.value)}
-                  className={`${INPUT_CLASS} font-mono tabular-nums text-xs`}
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-[#6B5460] mb-1">Minutos</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={240}
-                  value={breakMinutes}
-                  onChange={(e) => setBreakMinutes(Number(e.target.value))}
-                  className={`${INPUT_CLASS} font-mono tabular-nums text-xs`}
-                />
-              </div>
-            </div>
+              <p className="text-[11px] text-[#6B5460] font-mono tabular-nums">
+                Tempo líquido trabalhado: {formatMinutesAsDuration(totalMinutes - (Number(breakMinutes) || 0))}
+              </p>
+            </>
           )}
         </div>
 

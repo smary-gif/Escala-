@@ -226,7 +226,7 @@ export function OverviewMatrix({
                                 key={shift.id}
                                 type="button"
                                 onClick={() => onEditShift(shift)}
-                                title={`${person?.fullName ?? name} · ${shift.startTime}–${shift.endTime}${shift.isSplitShift ? ' (Turno dividido)' : ''}`}
+                                title={`${person?.fullName ?? name} · ${shift.startTime}–${shift.endTime}${shift.breakStart && shift.breakEnd ? ` · Pausa ${shift.breakStart}–${shift.breakEnd} (${shift.breakMinutes} min)` : ''}${shift.isSplitShift ? ' (Turno dividido)' : ''}`}
                                 className={`px-1.5 py-0.5 rounded text-xs leading-tight transition-colors max-w-full truncate ${
                                   isMatch
                                     ? 'bg-[#8E2955] text-white font-medium'
@@ -325,9 +325,9 @@ export function OverviewMatrix({
       </div>
 
       <p className="text-xs text-[#6B5460] leading-relaxed">
-        Plantões com pausa remunerada de 60 min · <span className="font-semibold">*</span> = turno
-        dividido entre dois subsetores · Clique em qualquer data para abrir os cartões de horário
-        detalhados.
+        Regra de pausa: 4h a 6h = 15 min (31/12) · 6h a 8h = 30 min (24/12 · 6h líquido) · acima de
+        8h = 60 min (25/12 e 01/01) · <span className="font-semibold">*</span> = turno dividido
+        entre dois subsetores · Clique em qualquer data para ver horários e pausas detalhados.
       </p>
     </section>
   );

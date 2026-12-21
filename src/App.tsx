@@ -2,6 +2,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Calendar,
   Download,
+  FileDown,
   LogIn,
   LogOut,
   Pencil,
@@ -29,6 +30,7 @@ import {
 import { SubsectorsManagerView } from './components/SubsectorsManagerView';
 import { buildSeedWorkspace } from './data/seedSchedule';
 import { auth, signInWithGoogle, signOutUser } from './lib/firebase';
+import { downloadDayPdf, downloadSchedulePdf } from './lib/schedulePdf';
 import { fetchEscalaFacilChanges } from './services/escalaFacilService';
 import {
   deleteChangeLogDoc,
@@ -68,8 +70,10 @@ type ActiveTab = 'overview' | 'day' | 'lookup' | 'manage' | 'reports';
 const LOCAL_WORKSPACE_KEY = 'clickcannabis_escala_workspace_v1';
 const LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY = 'clickcannabis_escala_migration_manha_noite_v7';
 const CLOUD_MIGRATION_MORNING_NIGHT_V7_PREFIX = 'clickcannabis_escala_cloud_manha_noite_v7_';
-const LOCAL_MIGRATION_VESPERAS_V8_KEY = 'clickcannabis_escala_migration_vesperas_v8';
-const CLOUD_MIGRATION_VESPERAS_V8_PREFIX = 'clickcannabis_escala_cloud_vesperas_v8_';
+const LOCAL_MIGRATION_VESPERAS_V8_KEY = 'clickcannabis_escala_migration_vesperas_pausas_v10';
+const CLOUD_MIGRATION_VESPERAS_V8_PREFIX = 'clickcannabis_escala_cloud_vesperas_pausas_v10_';
+const LOCAL_MIGRATION_ONLY_4_DAYS_V11_KEY = 'clickcannabis_escala_migration_4_dias_v11';
+const CLOUD_MIGRATION_ONLY_4_DAYS_V11_PREFIX = 'clickcannabis_escala_cloud_4_dias_v11_';
 const MORNING_PERSON_IDS = new Set([
   'per_ana',
   'per_steh',
@@ -227,36 +231,72 @@ function applyVesperasHoursMigrationWithMeta(
     return updatedDay;
   });
 
+  const seedEveShiftByKey = new Map(
+    seed.shifts
+      .filter((s) => EVE_DAY_IDS.has(s.dayId))
+      .map((s) => [`${s.dayId}_${s.personId}`, s])
+  );
+
   const updatedEveShifts: Shift[] = [];
   const nextShifts = base.shifts.map((s) => {
     if (!EVE_DAY_IDS.has(s.dayId)) return s;
+    const seedMatch = seedEveShiftByKey.get(`${s.dayId}_${s.personId}`);
     const isMorning = MORNING_PERSON_IDS.has(s.personId);
     const startTime =
-      s.dayId === 'day_2026_12_24'
+      seedMatch?.startTime ??
+      (s.dayId === 'day_2026_12_24'
         ? isMorning
           ? '08:00'
           : '14:30'
         : isMorning
           ? '08:00'
-          : '13:30';
+          : '13:30');
     const endTime =
-      s.dayId === 'day_2026_12_24'
+      seedMatch?.endTime ??
+      (s.dayId === 'day_2026_12_24'
         ? isMorning
           ? '14:30'
           : '21:00'
         : isMorning
           ? '13:30'
-          : '19:00';
-    if (s.startTime === startTime && s.endTime === endTime && s.breakStart === '' && s.breakEnd === '') {
+          : '19:00');
+    const breakStart =
+      seedMatch?.breakStart ??
+      (s.dayId === 'day_2026_12_24'
+        ? isMorning
+          ? '10:45'
+          : '17:00'
+        : isMorning
+          ? '10:15'
+          : '15:45');
+    const breakEnd =
+      seedMatch?.breakEnd ??
+      (s.dayId === 'day_2026_12_24'
+        ? isMorning
+          ? '11:15'
+          : '17:30'
+        : isMorning
+          ? '10:30'
+          : '16:00');
+    const breakMinutes =
+      seedMatch?.breakMinutes ?? (s.dayId === 'day_2026_12_24' ? 30 : 15);
+    if (
+      s.startTime === startTime &&
+      s.endTime === endTime &&
+      s.breakStart === breakStart &&
+      s.breakEnd === breakEnd &&
+      s.breakMinutes === breakMinutes
+    ) {
       return s;
     }
     const updatedShift: Shift = {
       ...s,
       startTime,
       endTime,
-      breakStart: '',
-      breakEnd: '',
-      breakMinutes: 0,
+      breakStart,
+      breakEnd,
+      breakMinutes,
+      isPaidBreak: true,
     };
     updatedEveShifts.push(updatedShift);
     return updatedShift;
@@ -287,6 +327,60 @@ function applyVesperasHoursMigrationWithMeta(
   };
 }
 
+function applyOnlyFourHolidayDays(
+  base: ScheduleWorkspace,
+  seed: ScheduleWorkspace
+): {
+  workspace: ScheduleWorkspace;
+  removedDays: Array<{ id: string; shiftIds: string[] }>;
+  removedLogIds: string[];
+  updatedReport?: ClosingReport;
+  updatedSubtitle: string;
+} {
+  const keptDayIds = UPDATED_HOLIDAY_DAY_IDS;
+  const removedDays = base.days
+    .filter((d) => !keptDayIds.has(d.id))
+    .map((d) => ({
+      id: d.id,
+      shiftIds: base.shifts.filter((s) => s.dayId === d.id).map((s) => s.id),
+    }));
+
+  const nextDays = base.days.filter((d) => keptDayIds.has(d.id));
+  const nextShifts = base.shifts.filter((s) => keptDayIds.has(s.dayId));
+  const removedLogIds = base.changelog.some((c) => c.id === 'log_002') ? ['log_002'] : [];
+  const nextChangelog = base.changelog.filter((c) => c.id !== 'log_002');
+
+  const seedReport = seed.reports[0];
+  let updatedReport: ClosingReport | undefined;
+  const nextReports = base.reports.map((r) => {
+    if (r.id === 'rep_fim_de_ano_2026' && seedReport) {
+      updatedReport = { ...seedReport };
+      return updatedReport;
+    }
+    return r;
+  });
+
+  const updatedSubtitle = seed.meta.subtitle;
+
+  return {
+    workspace: {
+      ...base,
+      meta: {
+        ...base.meta,
+        subtitle: updatedSubtitle,
+      },
+      days: nextDays,
+      shifts: nextShifts,
+      reports: nextReports,
+      changelog: nextChangelog,
+    },
+    removedDays,
+    removedLogIds,
+    updatedReport,
+    updatedSubtitle,
+  };
+}
+
 function persistLocalWorkspace(next: ScheduleWorkspace): void {
   if (typeof window === 'undefined') return;
   try {
@@ -304,6 +398,7 @@ function loadInitialWorkspace(): ScheduleWorkspace {
     if (!raw) {
       window.localStorage.setItem(LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY, 'done');
       window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+      window.localStorage.setItem(LOCAL_MIGRATION_ONLY_4_DAYS_V11_KEY, 'done');
       persistLocalWorkspace(seed);
       return seed;
     }
@@ -319,6 +414,7 @@ function loadInitialWorkspace(): ScheduleWorkspace {
     ) {
       window.localStorage.setItem(LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY, 'done');
       window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+      window.localStorage.setItem(LOCAL_MIGRATION_ONLY_4_DAYS_V11_KEY, 'done');
       persistLocalWorkspace(seed);
       return seed;
     }
@@ -336,15 +432,26 @@ function loadInitialWorkspace(): ScheduleWorkspace {
       changelog: Array.isArray(parsed.changelog) ? parsed.changelog : seed.changelog,
     };
 
+    let migrated = false;
     if (window.localStorage.getItem(LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY) !== 'done') {
       loaded = applyAll19HolidaysMigrationWithMeta(loaded, seed).workspace;
-      persistLocalWorkspace(loaded);
       window.localStorage.setItem(LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY, 'done');
       window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+      migrated = true;
     } else if (window.localStorage.getItem(LOCAL_MIGRATION_VESPERAS_V8_KEY) !== 'done') {
       loaded = applyVesperasHoursMigrationWithMeta(loaded, seed).workspace;
-      persistLocalWorkspace(loaded);
       window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+      migrated = true;
+    }
+
+    if (window.localStorage.getItem(LOCAL_MIGRATION_ONLY_4_DAYS_V11_KEY) !== 'done') {
+      loaded = applyOnlyFourHolidayDays(loaded, seed).workspace;
+      window.localStorage.setItem(LOCAL_MIGRATION_ONLY_4_DAYS_V11_KEY, 'done');
+      migrated = true;
+    }
+
+    if (migrated) {
+      persistLocalWorkspace(loaded);
     }
 
     return loaded;
@@ -573,6 +680,37 @@ export default function App() {
                 err instanceof Error
                   ? err.message
                   : 'Horários das vésperas atualizados localmente, mas houve erro ao sincronizar na nuvem.'
+              );
+            }
+          }
+        }
+
+        const cloudV11Key = `${CLOUD_MIGRATION_ONLY_4_DAYS_V11_PREFIX}${user.uid}`;
+        const cloudV11Done = window.localStorage.getItem(cloudV11Key) === 'done';
+        if (!cloudV11Done) {
+          const trim = applyOnlyFourHolidayDays(finalWorkspace, seed);
+          finalWorkspace = trim.workspace;
+          window.localStorage.setItem(cloudV11Key, 'done');
+          window.localStorage.setItem(LOCAL_MIGRATION_ONLY_4_DAYS_V11_KEY, 'done');
+          try {
+            await Promise.all([
+              ...trim.removedDays.map((rd) =>
+                deleteDayAndShifts(loaded.meta.id, rd.id, rd.shiftIds)
+              ),
+              ...trim.removedLogIds.map((logId) =>
+                deleteChangeLogDoc(loaded.meta.id, logId)
+              ),
+              trim.updatedReport
+                ? saveReportDoc(loaded.meta.id, trim.updatedReport)
+                : Promise.resolve(),
+              updateScheduleMetaDoc(loaded.meta.id, { subtitle: trim.updatedSubtitle }),
+            ]);
+          } catch (err) {
+            if (!cancelled) {
+              setAuthError(
+                err instanceof Error
+                  ? err.message
+                  : 'Dias atualizados localmente, mas houve erro ao remover na nuvem.'
               );
             }
           }
@@ -1447,6 +1585,18 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => {
+                const file = downloadSchedulePdf(workspace);
+                setSyncNotice(`PDF gerado: ${file}`);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#8E2955] hover:bg-[#7C224A] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Baixar PDF
+            </button>
+
+            <button
+              type="button"
               onClick={handleExportCsv}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#5A3D4B] hover:bg-[#FAF1F5] border border-[#E5D4DD] rounded-lg transition-colors whitespace-nowrap"
             >
@@ -1540,6 +1690,16 @@ export default function App() {
                 }
                 onDeleteShift={(shift) => handleDeleteShift(shift)}
                 onAddSubsector={() => setSubsectorModalState({ open: true })}
+                onDownloadDayPdf={(day) => {
+                  const file = downloadDayPdf(
+                    day,
+                    sortedSubsectors,
+                    sortedPeople,
+                    workspace.shifts,
+                    workspace.meta
+                  );
+                  setSyncNotice(`PDF gerado: ${file}`);
+                }}
               />
             )}
 

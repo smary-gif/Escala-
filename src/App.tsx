@@ -46,6 +46,7 @@ import {
   saveReportDoc,
   saveShiftDoc,
   saveSubsectorDoc,
+  syncHolidayUpdateToCloud,
   updateScheduleMetaDoc,
 } from './services/scheduleService';
 import {
@@ -65,13 +66,247 @@ import {
 type ActiveTab = 'overview' | 'day' | 'lookup' | 'manage' | 'reports';
 
 const LOCAL_WORKSPACE_KEY = 'clickcannabis_escala_workspace_v1';
+const LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY = 'clickcannabis_escala_migration_manha_noite_v7';
+const CLOUD_MIGRATION_MORNING_NIGHT_V7_PREFIX = 'clickcannabis_escala_cloud_manha_noite_v7_';
+const LOCAL_MIGRATION_VESPERAS_V8_KEY = 'clickcannabis_escala_migration_vesperas_v8';
+const CLOUD_MIGRATION_VESPERAS_V8_PREFIX = 'clickcannabis_escala_cloud_vesperas_v8_';
+const MORNING_PERSON_IDS = new Set([
+  'per_ana',
+  'per_steh',
+  'per_simone',
+  'per_greicy',
+  'per_michele',
+  'per_andreia',
+  'per_carla',
+  'per_jamily',
+]);
+const EVE_DAY_IDS = new Set(['day_2026_12_24', 'day_2026_12_31']);
+const UPDATED_HOLIDAY_DAY_IDS = new Set([
+  'day_2026_12_24',
+  'day_2026_12_25',
+  'day_2026_12_31',
+  'day_2027_01_01',
+]);
+const INACTIVE_ATENA_NAMES = new Set([
+  'ana carolina de sousa ferreira',
+  'caroline schwantes machado',
+  'carolyna fontes',
+  'julyana oliveira',
+  'luanna pinheiro do carmo',
+  'naiara santos',
+]);
+
+function applyAll19HolidaysMigrationWithMeta(
+  base: ScheduleWorkspace,
+  seed: ScheduleWorkspace
+): {
+  workspace: ScheduleWorkspace;
+  updatedHolidayDays: ScheduleDay[];
+  updatedSubsectors: Subsector[];
+  updatedPeople: Person[];
+  oldShiftIdsToDelete: string[];
+  newHolidayShifts: Shift[];
+  removedPersonIds: string[];
+  syncedLogs: ChangeLogEntry[];
+} {
+  const seedPeopleMap = new Map(seed.people.map((p) => [p.id, p]));
+  const removedPersonIds: string[] = [];
+  const removedPersonIdSet = new Set<string>();
+
+  const updatedPeople: Person[] = [];
+  for (const p of base.people) {
+    if (INACTIVE_ATENA_NAMES.has(p.fullName.trim().toLowerCase())) {
+      removedPersonIds.push(p.id);
+      removedPersonIdSet.add(p.id);
+      continue;
+    }
+    const seedMatch = seedPeopleMap.get(p.id);
+    if (seedMatch) {
+      updatedPeople.push({
+        ...p,
+        fullName: seedMatch.fullName,
+        role: seedMatch.role,
+        active: true,
+      });
+    } else {
+      updatedPeople.push(p);
+    }
+  }
+  const existingPersonIds = new Set(updatedPeople.map((p) => p.id));
+  for (const sp of seed.people) {
+    if (!existingPersonIds.has(sp.id)) {
+      updatedPeople.push({ ...sp });
+    }
+  }
+
+  const seedDayMap = new Map(seed.days.map((d) => [d.id, d]));
+  const updatedDays = base.days.map((d) =>
+    UPDATED_HOLIDAY_DAY_IDS.has(d.id) && seedDayMap.has(d.id)
+      ? { ...seedDayMap.get(d.id)! }
+      : d
+  );
+  const existingDayIds = new Set(updatedDays.map((d) => d.id));
+  for (const id of UPDATED_HOLIDAY_DAY_IDS) {
+    const seedDay = seedDayMap.get(id);
+    if (seedDay && !existingDayIds.has(id)) {
+      updatedDays.push({ ...seedDay });
+    }
+  }
+  const updatedHolidayDays = updatedDays.filter((d) => UPDATED_HOLIDAY_DAY_IDS.has(d.id));
+
+  const existingSubIds = new Set(base.subsectors.map((s) => s.id));
+  const missingSubs = seed.subsectors.filter((s) => !existingSubIds.has(s.id));
+  const updatedSubsectors =
+    missingSubs.length > 0 ? [...base.subsectors, ...missingSubs] : base.subsectors;
+
+  const oldHolidayShiftIds = base.shifts
+    .filter((s) => UPDATED_HOLIDAY_DAY_IDS.has(s.dayId) || removedPersonIdSet.has(s.personId))
+    .map((s) => s.id);
+  const keptShifts = base.shifts.filter(
+    (s) => !UPDATED_HOLIDAY_DAY_IDS.has(s.dayId) && !removedPersonIdSet.has(s.personId)
+  );
+  const newHolidayShifts = seed.shifts.filter((s) => UPDATED_HOLIDAY_DAY_IDS.has(s.dayId));
+  const newShiftIdSet = new Set(newHolidayShifts.map((s) => s.id));
+  const oldShiftIdsToDelete = oldHolidayShiftIds.filter((id) => !newShiftIdSet.has(id));
+
+  const seedLog001 = seed.changelog.find((c) => c.id === 'log_001');
+  const seedLog003 = seed.changelog.find((c) => c.id === 'log_003');
+  const nextChangelog = base.changelog.map((entry) => {
+    if (entry.id === 'log_001' && seedLog001) return { ...seedLog001 };
+    if (entry.id === 'log_003' && seedLog003) return { ...seedLog003 };
+    return entry;
+  });
+  if (seedLog003 && !nextChangelog.some((c) => c.id === 'log_003')) {
+    nextChangelog.unshift({ ...seedLog003 });
+  }
+  const syncedLogs = [seedLog001, seedLog003].filter((x): x is ChangeLogEntry => Boolean(x));
+
+  return {
+    workspace: {
+      ...base,
+      days: updatedDays,
+      subsectors: updatedSubsectors,
+      people: updatedPeople,
+      shifts: [...keptShifts, ...newHolidayShifts],
+      changelog: nextChangelog,
+    },
+    updatedHolidayDays,
+    updatedSubsectors: missingSubs,
+    updatedPeople: seed.people.map(
+      (sp) => updatedPeople.find((p) => p.id === sp.id) ?? sp
+    ),
+    oldShiftIdsToDelete,
+    newHolidayShifts,
+    removedPersonIds,
+    syncedLogs,
+  };
+}
+
+function applyVesperasHoursMigrationWithMeta(
+  base: ScheduleWorkspace,
+  seed: ScheduleWorkspace
+): {
+  workspace: ScheduleWorkspace;
+  updatedEveDays: ScheduleDay[];
+  updatedEveShifts: Shift[];
+  syncedLogs: ChangeLogEntry[];
+} {
+  const seedDayMap = new Map(seed.days.map((d) => [d.id, d]));
+  const updatedEveDays: ScheduleDay[] = [];
+  const nextDays = base.days.map((d) => {
+    if (!EVE_DAY_IDS.has(d.id)) return d;
+    const seedDay = seedDayMap.get(d.id);
+    if (!seedDay) return d;
+    const updatedDay: ScheduleDay = {
+      ...d,
+      openTime: seedDay.openTime,
+      closeTime: seedDay.closeTime,
+      notes: seedDay.notes,
+    };
+    updatedEveDays.push(updatedDay);
+    return updatedDay;
+  });
+
+  const updatedEveShifts: Shift[] = [];
+  const nextShifts = base.shifts.map((s) => {
+    if (!EVE_DAY_IDS.has(s.dayId)) return s;
+    const isMorning = MORNING_PERSON_IDS.has(s.personId);
+    const startTime =
+      s.dayId === 'day_2026_12_24'
+        ? isMorning
+          ? '08:00'
+          : '14:30'
+        : isMorning
+          ? '08:00'
+          : '13:30';
+    const endTime =
+      s.dayId === 'day_2026_12_24'
+        ? isMorning
+          ? '14:30'
+          : '21:00'
+        : isMorning
+          ? '13:30'
+          : '19:00';
+    if (s.startTime === startTime && s.endTime === endTime && s.breakStart === '' && s.breakEnd === '') {
+      return s;
+    }
+    const updatedShift: Shift = {
+      ...s,
+      startTime,
+      endTime,
+      breakStart: '',
+      breakEnd: '',
+      breakMinutes: 0,
+    };
+    updatedEveShifts.push(updatedShift);
+    return updatedShift;
+  });
+
+  const seedLog001 = seed.changelog.find((c) => c.id === 'log_001');
+  const seedLog003 = seed.changelog.find((c) => c.id === 'log_003');
+  const nextChangelog = base.changelog.map((entry) => {
+    if (entry.id === 'log_001' && seedLog001) return { ...seedLog001 };
+    if (entry.id === 'log_003' && seedLog003) return { ...seedLog003 };
+    return entry;
+  });
+  if (seedLog003 && !nextChangelog.some((c) => c.id === 'log_003')) {
+    nextChangelog.unshift({ ...seedLog003 });
+  }
+  const syncedLogs = [seedLog001, seedLog003].filter((x): x is ChangeLogEntry => Boolean(x));
+
+  return {
+    workspace: {
+      ...base,
+      days: nextDays,
+      shifts: nextShifts,
+      changelog: nextChangelog,
+    },
+    updatedEveDays,
+    updatedEveShifts,
+    syncedLogs,
+  };
+}
+
+function persistLocalWorkspace(next: ScheduleWorkspace): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_WORKSPACE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignora erros de cota ou modo privado sem interromper a edição
+  }
+}
 
 function loadInitialWorkspace(): ScheduleWorkspace {
   const seed = buildSeedWorkspace();
   if (typeof window === 'undefined') return seed;
   try {
     const raw = window.localStorage.getItem(LOCAL_WORKSPACE_KEY);
-    if (!raw) return seed;
+    if (!raw) {
+      window.localStorage.setItem(LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY, 'done');
+      window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+      persistLocalWorkspace(seed);
+      return seed;
+    }
     const parsed = JSON.parse(raw) as Partial<ScheduleWorkspace> | null;
     if (
       !parsed ||
@@ -82,9 +317,12 @@ function loadInitialWorkspace(): ScheduleWorkspace {
       !Array.isArray(parsed.people) ||
       !Array.isArray(parsed.shifts)
     ) {
+      window.localStorage.setItem(LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY, 'done');
+      window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+      persistLocalWorkspace(seed);
       return seed;
     }
-    return {
+    let loaded: ScheduleWorkspace = {
       meta: {
         ...seed.meta,
         ...parsed.meta,
@@ -97,6 +335,19 @@ function loadInitialWorkspace(): ScheduleWorkspace {
       reports: Array.isArray(parsed.reports) ? parsed.reports : seed.reports,
       changelog: Array.isArray(parsed.changelog) ? parsed.changelog : seed.changelog,
     };
+
+    if (window.localStorage.getItem(LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY) !== 'done') {
+      loaded = applyAll19HolidaysMigrationWithMeta(loaded, seed).workspace;
+      persistLocalWorkspace(loaded);
+      window.localStorage.setItem(LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY, 'done');
+      window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+    } else if (window.localStorage.getItem(LOCAL_MIGRATION_VESPERAS_V8_KEY) !== 'done') {
+      loaded = applyVesperasHoursMigrationWithMeta(loaded, seed).workspace;
+      persistLocalWorkspace(loaded);
+      window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+    }
+
+    return loaded;
   } catch {
     return seed;
   }
@@ -111,6 +362,17 @@ function getInitialConsultaParam(): string | null {
 
 export default function App() {
   const [workspace, setWorkspace] = useState<ScheduleWorkspace>(() => loadInitialWorkspace());
+
+  const commitWorkspace = (updater: (prev: ScheduleWorkspace) => ScheduleWorkspace) => {
+    setWorkspace((prev) => {
+      const next = updater(prev);
+      if (next !== prev) {
+        persistLocalWorkspace(next);
+      }
+      return next;
+    });
+  };
+
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
     getInitialConsultaParam() ? 'lookup' : 'overview'
   );
@@ -217,7 +479,7 @@ export default function App() {
       const newEntries = entries.filter((e) => !existingIds.has(e.id));
 
       if (newEntries.length > 0) {
-        setWorkspace((prev) => {
+        commitWorkspace((prev) => {
           const prevIds = new Set(prev.changelog.map((c) => c.id));
           const uniqueNew = newEntries.filter((e) => !prevIds.has(e.id));
           if (uniqueNew.length === 0) return prev;
@@ -255,14 +517,78 @@ export default function App() {
     setAuthError(null);
 
     loadOrSeedUserSchedule(user.uid, workspace)
-      .then((loaded) => {
+      .then(async (loaded) => {
         if (cancelled) return;
-        setWorkspace(loaded);
-        if (loaded.days.length > 0 && !loaded.days.some((d) => d.id === selectedDayId)) {
-          setSelectedDayId(loaded.days[0].id);
+        const seed = buildSeedWorkspace(user.uid);
+        const cloudV7Key = `${CLOUD_MIGRATION_MORNING_NIGHT_V7_PREFIX}${user.uid}`;
+        const cloudV8Key = `${CLOUD_MIGRATION_VESPERAS_V8_PREFIX}${user.uid}`;
+        const cloudV7Done = window.localStorage.getItem(cloudV7Key) === 'done';
+        const cloudV8Done = window.localStorage.getItem(cloudV8Key) === 'done';
+        let finalWorkspace = loaded;
+
+        if (!cloudV7Done) {
+          const migration = applyAll19HolidaysMigrationWithMeta(loaded, seed);
+          finalWorkspace = migration.workspace;
+          window.localStorage.setItem(cloudV7Key, 'done');
+          window.localStorage.setItem(cloudV8Key, 'done');
+          window.localStorage.setItem(LOCAL_MIGRATION_MORNING_NIGHT_V7_KEY, 'done');
+          window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+          try {
+            await syncHolidayUpdateToCloud(loaded.meta.id, {
+              days: migration.updatedHolidayDays,
+              subsectors: migration.updatedSubsectors,
+              people: migration.updatedPeople,
+              oldShiftIdsToDelete: migration.oldShiftIdsToDelete,
+              newShifts: migration.newHolidayShifts,
+              removedPersonIds: migration.removedPersonIds,
+              changelogs: migration.syncedLogs,
+            });
+          } catch (err) {
+            if (!cancelled) {
+              setAuthError(
+                err instanceof Error
+                  ? err.message
+                  : 'Atualizado localmente, mas houve erro ao sincronizar feriados na nuvem.'
+              );
+            }
+          }
+        } else if (!cloudV8Done) {
+          const migration = applyVesperasHoursMigrationWithMeta(loaded, seed);
+          finalWorkspace = migration.workspace;
+          window.localStorage.setItem(cloudV8Key, 'done');
+          window.localStorage.setItem(LOCAL_MIGRATION_VESPERAS_V8_KEY, 'done');
+          try {
+            await syncHolidayUpdateToCloud(loaded.meta.id, {
+              days: migration.updatedEveDays,
+              subsectors: [],
+              people: [],
+              oldShiftIdsToDelete: [],
+              newShifts: migration.updatedEveShifts,
+              removedPersonIds: [],
+              changelogs: migration.syncedLogs,
+            });
+          } catch (err) {
+            if (!cancelled) {
+              setAuthError(
+                err instanceof Error
+                  ? err.message
+                  : 'Horários das vésperas atualizados localmente, mas houve erro ao sincronizar na nuvem.'
+              );
+            }
+          }
         }
-        setSyncNotice('Escala sincronizada com a nuvem');
-        void handleSyncEscalaFacil(true, loaded);
+
+        if (cancelled) return;
+        persistLocalWorkspace(finalWorkspace);
+        setWorkspace(finalWorkspace);
+        if (
+          finalWorkspace.days.length > 0 &&
+          !finalWorkspace.days.some((d) => d.id === selectedDayId)
+        ) {
+          setSelectedDayId(finalWorkspace.days[0].id);
+        }
+        setSyncNotice('Escala sincronizada (8 manhã · 11 tarde/noite)');
+        void handleSyncEscalaFacil(true, finalWorkspace);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -284,12 +610,7 @@ export default function App() {
   }, [syncNotice]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      window.localStorage.setItem(LOCAL_WORKSPACE_KEY, JSON.stringify(workspace));
-    } catch {
-      // Ignora erros de cota ou modo privado sem interromper a edição
-    }
+    persistLocalWorkspace(workspace);
   }, [workspace]);
 
   useEffect(() => {
@@ -366,7 +687,7 @@ export default function App() {
       id: createSafeId('log'),
       createdAtIso: new Date().toISOString().slice(0, 19),
     };
-    setWorkspace((prev) => ({
+    commitWorkspace((prev) => ({
       ...prev,
       changelog: [entry, ...prev.changelog],
     }));
@@ -384,7 +705,7 @@ export default function App() {
   };
 
   const handleDeleteChangeLog = async (entry: ChangeLogEntry) => {
-    setWorkspace((prev) => ({
+    commitWorkspace((prev) => ({
       ...prev,
       changelog: prev.changelog.filter((c) => c.id !== entry.id),
     }));
@@ -403,7 +724,7 @@ export default function App() {
   // CRUD Handlers
   const handleSaveMeta = async (updates: Partial<ScheduleMeta>) => {
     setAuthError(null);
-    setWorkspace((prev) => ({
+    commitWorkspace((prev) => ({
       ...prev,
       meta: { ...prev.meta, ...updates },
     }));
@@ -430,7 +751,7 @@ export default function App() {
     const subMap = new Map(workspace.subsectors.map((s) => [s.id, s]));
     const perMap = new Map(workspace.people.map((p) => [p.id, p]));
 
-    setWorkspace((prev) => {
+    commitWorkspace((prev) => {
       const exists = prev.shifts.some((s) => s.id === shift.id);
       return {
         ...prev,
@@ -510,7 +831,7 @@ export default function App() {
     const day = workspace.days.find((d) => d.id === shift.dayId);
     const sub = workspace.subsectors.find((s) => s.id === shift.subsectorId);
 
-    setWorkspace((prev) => ({
+    commitWorkspace((prev) => ({
       ...prev,
       shifts: prev.shifts.filter((s) => s.id !== shift.id),
     }));
@@ -557,7 +878,7 @@ export default function App() {
 
   const handleSaveDay = async (day: ScheduleDay) => {
     setAuthError(null);
-    setWorkspace((prev) => {
+    commitWorkspace((prev) => {
       const exists = prev.days.some((d) => d.id === day.id);
       return {
         ...prev,
@@ -589,7 +910,7 @@ export default function App() {
           : 'Este dia será removido da escala.',
       onConfirm: async () => {
         setAuthError(null);
-        setWorkspace((prev) => ({
+        commitWorkspace((prev) => ({
           ...prev,
           days: prev.days.filter((d) => d.id !== day.id),
           shifts: prev.shifts.filter((s) => s.dayId !== day.id),
@@ -615,7 +936,7 @@ export default function App() {
   const handleSavePerson = async (person: Person) => {
     setAuthError(null);
     const prevPerson = workspace.people.find((p) => p.id === person.id);
-    setWorkspace((prev) => {
+    commitWorkspace((prev) => {
       const exists = prev.people.some((p) => p.id === person.id);
       return {
         ...prev,
@@ -676,7 +997,7 @@ export default function App() {
           : 'A colaboradora será removida da lista.',
       onConfirm: async () => {
         setAuthError(null);
-        setWorkspace((prev) => ({
+        commitWorkspace((prev) => ({
           ...prev,
           people: prev.people.filter((p) => p.id !== person.id),
           shifts: prev.shifts.filter((s) => s.personId !== person.id),
@@ -714,7 +1035,7 @@ export default function App() {
 
   const handleSaveSubsector = async (sub: Subsector) => {
     setAuthError(null);
-    setWorkspace((prev) => {
+    commitWorkspace((prev) => {
       const exists = prev.subsectors.some((s) => s.id === sub.id);
       return {
         ...prev,
@@ -749,7 +1070,7 @@ export default function App() {
           : 'O subsetor será removido da escala.',
       onConfirm: async () => {
         setAuthError(null);
-        setWorkspace((prev) => ({
+        commitWorkspace((prev) => ({
           ...prev,
           subsectors: prev.subsectors.filter((s) => s.id !== sub.id),
           shifts: prev.shifts.filter((s) => s.subsectorId !== sub.id),
@@ -776,7 +1097,7 @@ export default function App() {
 
   const handleSaveGoal = async (goal: Goal) => {
     setAuthError(null);
-    setWorkspace((prev) => {
+    commitWorkspace((prev) => {
       const exists = prev.goals.some((g) => g.id === goal.id);
       return {
         ...prev,
@@ -806,7 +1127,7 @@ export default function App() {
 
   const handleDeleteGoal = async (goal: Goal) => {
     setAuthError(null);
-    setWorkspace((prev) => ({
+    commitWorkspace((prev) => ({
       ...prev,
       goals: prev.goals.filter((g) => g.id !== goal.id),
     }));
@@ -828,7 +1149,7 @@ export default function App() {
       ...preset,
       id: createSafeId('rep'),
     };
-    setWorkspace((prev) => ({
+    commitWorkspace((prev) => ({
       ...prev,
       reports: [report, ...prev.reports],
     }));
@@ -850,7 +1171,7 @@ export default function App() {
 
   const handleSaveReport = async (report: ClosingReport) => {
     setAuthError(null);
-    setWorkspace((prev) => ({
+    commitWorkspace((prev) => ({
       ...prev,
       reports: prev.reports.map((r) => (r.id === report.id ? report : r)),
     }));
@@ -872,7 +1193,7 @@ export default function App() {
 
   const handleDeleteReport = async (report: ClosingReport) => {
     setAuthError(null);
-    setWorkspace((prev) => ({
+    commitWorkspace((prev) => ({
       ...prev,
       reports: prev.reports.filter((r) => r.id !== report.id),
     }));

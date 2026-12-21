@@ -530,3 +530,48 @@ export async function deleteChangeLogDoc(scheduleId: string, logId: string) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function syncHolidayUpdateToCloud(
+  scheduleId: string,
+  options: {
+    days: ScheduleDay[];
+    subsectors: Subsector[];
+    people: Person[];
+    oldShiftIdsToDelete: string[];
+    newShifts: Shift[];
+    removedPersonIds: string[];
+    changelogs?: ChangeLogEntry[];
+  }
+) {
+  const path = `schedules/${scheduleId}/holiday_sync`;
+  try {
+    const batch = writeBatch(db);
+    for (const day of options.days) {
+      batch.set(doc(db, 'schedules', scheduleId, 'days', day.id), sanitizeDay(day));
+    }
+    for (const sub of options.subsectors) {
+      batch.set(doc(db, 'schedules', scheduleId, 'subsectors', sub.id), sanitizeSubsector(sub));
+    }
+    for (const person of options.people) {
+      batch.set(doc(db, 'schedules', scheduleId, 'people', person.id), sanitizePerson(person));
+    }
+    for (const shiftId of options.oldShiftIdsToDelete) {
+      batch.delete(doc(db, 'schedules', scheduleId, 'shifts', shiftId));
+    }
+    for (const shift of options.newShifts) {
+      batch.set(doc(db, 'schedules', scheduleId, 'shifts', shift.id), sanitizeShift(shift));
+    }
+    for (const personId of options.removedPersonIds) {
+      batch.delete(doc(db, 'schedules', scheduleId, 'people', personId));
+    }
+    if (options.changelogs) {
+      for (const entry of options.changelogs) {
+        batch.set(doc(db, 'schedules', scheduleId, 'changelog', entry.id), sanitizeChangeLog(entry));
+      }
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
